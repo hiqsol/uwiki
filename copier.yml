@@ -1,0 +1,32 @@
+# Template of a site of uwiki vaults: `uwiki site init FOLDER` runs `copier copy` of it, `copier update` in the site
+# takes later versions. The site serves its vaults behind Google login: oauth2-proxy on an nginx-proxy network,
+# `uwiki site watch` in a systemd user unit builds them.
+_subdirectory: site
+_templates_suffix: .jinja
+_answers_file: .copier-answers.uwiki.yml
+_min_copier_version: "9"
+
+host:
+  type: str
+  help: host name the site is served at, as wiki.example.com
+  validator: "{% if not host or ' ' in host or '/' in host %}a host name, as wiki.example.com{% endif %}"
+
+title:
+  type: str
+  help: title of the index page
+  default: "{{ host }}"
+
+emails:
+  type: str
+  help: emails allowed to log in, separated by spaces
+  validator: "{% if '@' not in emails %}at least one email{% endif %}"
+
+proxy_network:
+  type: str
+  help: docker network of nginx-proxy the site joins
+  default: nginx-proxy-network
+
+uwiki_command:
+  type: str
+  help: command running uwiki, ${HOME} for the home folder, as uv run --project ${HOME}/src/uwiki --frozen --quiet uwiki
+  default: uwiki

@@ -1,0 +1,47 @@
+# Tasks of the site: `mise tasks` lists them, `mise run <task>` runs one, from the site folder
+[tasks.up]
+description = "start oauth2-proxy serving pages/"
+run = "docker compose up -d"
+
+[tasks.down]
+description = "stop it"
+run = "docker compose down"
+
+[tasks.restart]
+description = "restart it, as after editing config/"
+run = "docker compose restart"
+
+[tasks.logs]
+description = "follow its logs"
+run = "docker compose logs -f --tail=100"
+
+[tasks.build]
+description = "build every vault once"
+run = "{{ uwiki_command }} site build"
+
+[tasks.install]
+description = "install and start the systemd unit watching the vaults"
+run = """
+units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+mkdir -p "$units"
+sed "s|@DIR@|$PWD|g" systemd/site.service > "$units/uwiki-{{ host }}.service"
+systemctl --user daemon-reload
+systemctl --user enable uwiki-{{ host }}.service
+systemctl --user restart uwiki-{{ host }}.service
+"""
+
+[tasks.uninstall]
+description = "stop and remove the systemd unit"
+run = """
+systemctl --user disable --now uwiki-{{ host }}.service || true
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/uwiki-{{ host }}.service"
+systemctl --user daemon-reload
+"""
+
+[tasks.status]
+description = "show the systemd unit"
+run = "systemctl --user status uwiki-{{ host }}.service"
+
+[tasks.journal]
+description = "follow build errors"
+run = "journalctl --user -u uwiki-{{ host }}.service -f"

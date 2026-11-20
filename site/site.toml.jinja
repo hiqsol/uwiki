@@ -1,0 +1,12 @@
+# Site of uwiki vaults: each built into pages/<name>.html, shown at https://{{ host }}/<name>,
+# the index of them at https://{{ host }}/
+# `uwiki site watch`, run by the systemd unit, rebuilds a vault on its change and restarts on change of this file
+title = "{{ title }}"
+
+[build]          # options of uwiki build for every vault, a vault's own table wins
+up = "./"        # the uWiki logo of every vault, and its u key, lead to the index
+live = true      # an open page reloads once rebuilt
+
+[vaults]         # name = "path": the name is the URL; ~ and paths relative to this folder are allowed
+# notes = "~/notes"
+# docs = { path = "~/src/app/docs", title = "App", exclude = ["drafts"] }

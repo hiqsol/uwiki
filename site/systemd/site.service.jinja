@@ -1,0 +1,12 @@
+[Unit]
+Description=uwiki site {{ host }}: build its vaults, again on change
+
+[Service]
+WorkingDirectory=@DIR@
+Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env {{ uwiki_command | replace('${HOME}', '%h') }} site watch @DIR@ -q
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

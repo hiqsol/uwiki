@@ -89,8 +89,9 @@ class Watcher:
     STEP_MS = 300
     DEBOUNCE_MS = 2000
 
-    def __init__(self, build, quiet=False, out=None, options=None):
+    def __init__(self, build, quiet=False, out=None, options=None, name=""):
         self.build = build
+        self.name = name  # told in the lines of its builds, when one process watches several
         self.options = options
         self.given = options and options()  # option defaults the command started with
         self.quiet = quiet
@@ -155,23 +156,17 @@ class Watcher:
             self.print(f"warning: {warning}")
         for problem in problems:
             self.print(problem, error=True)
+        name = f"{self.name}: " if self.name else ""
         if problems:
-            self.print(f"{stamp} build failed, last good output stays")
+            self.print(f"{stamp} {name}build failed, last good output stays")
             return False
         pages = len(self.build.selection.shown)
         outputs = ", ".join(self.build.outputs.values())
-        self.print(f"{stamp} built {pages} pages: {outputs} ({time.monotonic() - start:.2f}s)")
+        self.print(f"{stamp} {name}built {pages} pages: {outputs} ({time.monotonic() - start:.2f}s)")
         return True
 
     def restart(self, what):
-        """Raises `Restart` unless the code fails to import, then tells so and goes on."""
-        stamp = time.strftime("%H:%M:%S")
-        command = restart_command()
-        error = command and broken(command)
-        if not error:
-            self.print(f"{stamp} {what} changed, restarting")
-            raise Restart({})
-        self.print(f"{stamp} uwiki code fails to import, not restarting: {error}", error=True)
+        try_restart(what, self.print)
 
     def config_changed(self):
         """Raises `Restart` when the options the config gives change, False when it fails to load."""
@@ -186,23 +181,108 @@ class Watcher:
             self.restart("config options")
         return True
 
+    def react(self, last, current):
+        """Acts on the change from snapshot last to current: restarts on change of uwiki code,
+        builds on change of the vault or of a config that loads; True when built."""
+        if current[1] != last[1]:
+            self.restart("uwiki code")
+        changed = current[0] != last[0]
+        if current[2] != last[2]:
+            changed = self.config_changed()
+        return changed and self.run_build()
+
     def run(self, first=None):
         """Builds now and on every change till interrupted, calls first after the first good build."""
         last = self.snapshot()
-        vault_changed = True
         try:
+            built = self.run_build()
             while True:
-                if vault_changed and self.run_build() and first:
+                if built and first:
                     first()
                     first = None
                 current = self.changes(last)
-                if current[1] != last[1]:
-                    self.restart("uwiki code")
-                vault_changed = current[0] != last[0]
-                if current[2] != last[2]:
-                    vault_changed = self.config_changed()
+                built = self.react(last, current)
                 last = current
         except KeyboardInterrupt:
             pass
         finally:
             self.close()
+
+
+class Watchers:
+    """Several vaults watched in one process, each a `Watcher`, and extra files that call `changed` on change:
+    one notify for the folders of all, an event rescans only the vaults with a folder it is in,
+    one that a vault scan never saw, as a watched folder made anew, rescans every one."""
+
+    def __init__(self, watchers, files=(), changed=None):
+        self.watchers = watchers
+        self.files = [os.path.abspath(f) for f in files]
+        self.changed = changed
+        self.notify = None
+        self.watched = None
+
+    def folders(self):
+        res = {os.path.realpath(os.path.dirname(f)) for f in self.files}
+        for watcher in self.watchers:
+            res |= watcher.folders
+        return res
+
+    def watch(self, folders):
+        self.close()
+        with suppress(FileNotFoundError):
+            self.notify = RustNotify(list(folders), False, False, 0, False, True)
+            self.watched = folders
+
+    def close(self):
+        if self.notify:
+            self.notify.close()
+        self.notify = self.watched = None
+
+    def touched(self, events):
+        """Watchers with a folder events are in, every one when events tell no paths."""
+        if not isinstance(events, set):
+            return self.watchers
+        paths = {os.path.dirname(p) for _, p in events} | {p for _, p in events}
+        return [w for w in self.watchers if w.folders & paths]
+
+    def run(self):
+        """Builds every vault now and each on its change till interrupted."""
+        lasts = {}
+        files = stats(self.files)
+        try:
+            for watcher in self.watchers:
+                lasts[watcher] = watcher.snapshot()
+                watcher.run_build()
+            while True:
+                events = None
+                folders = self.folders()
+                if folders != self.watched:
+                    self.watch(folders)
+                else:
+                    events = self.notify.watch(Watcher.DEBOUNCE_MS, Watcher.STEP_MS, 0, None)
+                    if events == "signal":
+                        raise KeyboardInterrupt
+                current = stats(self.files)
+                if current != files:
+                    files = current
+                    self.changed()
+                for watcher in self.touched(events):
+                    current = watcher.snapshot()
+                    if current != lasts[watcher]:
+                        watcher.react(lasts[watcher], current)
+                        lasts[watcher] = current
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.close()
+
+
+def try_restart(what, say):
+    """Raises `Restart` unless the code fails to import, then says so and goes on."""
+    stamp = time.strftime("%H:%M:%S")
+    command = restart_command()
+    error = command and broken(command)
+    if not error:
+        say(f"{stamp} {what} changed, restarting")
+        raise Restart({})
+    say(f"{stamp} uwiki code fails to import, not restarting: {error}", error=True)

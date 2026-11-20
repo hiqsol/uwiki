@@ -2919,5 +2919,122 @@ class RefsTest(unittest.TestCase):
         )
 
 
+class SiteTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.site = os.path.join(self.tmp.name, "site")
+        self.pages = os.path.join(self.site, "pages")
+        write(os.path.join(self.tmp.name, "a", "index.md"), "See [[A]].\n")
+        write(os.path.join(self.tmp.name, "a", "A.md"), "Page A.\n")
+        write(os.path.join(self.tmp.name, "b", "index.md"), "# Bee\n\nSee [[B]].\n")
+        write(os.path.join(self.tmp.name, "b", "B.md"), "Page B.\n")
+        write(os.path.join(self.tmp.name, "b", "uwiki.toml"), 'exclude = ["drafts"]\n')
+        write(os.path.join(self.tmp.name, "b", "drafts", "D.md"), "Draft.\n")
+        self.toml(
+            'title = "Test"\n[build]\nup = "./"\nlive = true\n'
+            '[vaults]\nalpha = "../a"\nbeta = { path = "../b", title = "Bee site", backlinks = false }\n'
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def toml(self, text):
+        write(os.path.join(self.site, "site.toml"), text)
+
+    def test_builds_every_vault_and_the_index(self):
+        res = run("site", "build", self.site)
+        self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "", ""))
+        self.assertEqual(sorted(os.listdir(self.pages)), ["alpha.html", "beta.html", "index.html"])
+        index = read(os.path.join(self.pages, "index.html"))
+        self.assertIn("<title>Test</title>", index)
+        self.assertIn('<a href="alpha">alpha</a> <time data-page="alpha.html">', index)
+        self.assertIn('<a href="beta">beta</a>', index)
+        self.assertIn("<svg", index)  # the wordmark
+        alpha, beta = read(os.path.join(self.pages, "alpha.html")), read(os.path.join(self.pages, "beta.html"))
+        self.assertIn('id="up" href="./"', alpha)  # [build] options for every vault
+        self.assertIn("Last-Modified", alpha)
+        self.assertIn("<title>Bee site</title>", beta)  # the vault's own table
+        self.assertNotIn("Draft.", beta)  # its uwiki.toml still holds
+        self.assertIn("Page B.", beta)
+
+    def test_site_given_by_file_or_current_folder(self):
+        self.assertEqual(run("site", "build", os.path.join(self.site, "site.toml")).returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.pages, "index.html")))
+        shutil.rmtree(self.pages)
+        self.assertEqual(run("site", "build", cwd=self.site).returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.pages, "alpha.html")))
+
+    def test_missing_folder_is_skipped_and_fails(self):
+        self.toml('[vaults]\nalpha = "../a"\ngone = "../gone"\n')
+        res = run("site", "build", self.site)
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.stderr.count("warning: gone: no folder"), 1)
+        self.assertTrue(os.path.exists(os.path.join(self.pages, "alpha.html")))
+        self.assertIn('href="gone"', read(os.path.join(self.pages, "index.html")))
+
+    def test_wrong_site_toml(self):
+        for text, error in (
+            ("", "no site.toml"),
+            ("[vaults\n", "site.toml: "),
+            ("color = 1\n", "unknown key color"),
+            ('[vaults]\nindex = "../a"\n', "bad vault name index"),
+            ('[vaults]\n"a b" = "../a"\n', "bad vault name a b"),
+            ("[vaults]\nalpha = 1\n", "vault alpha should be a path"),
+            ('[vaults]\nalpha = { title = "A" }\n', "vault alpha should be a path"),
+            ('[vaults]\nalpha = { path = "../a", html = true }\n', "vault alpha: html is no option of build"),
+            ('[build]\ncolor = "red"\n[vaults]\nalpha = "../a"\n', "vault alpha: color is no option of build"),
+            ('[build]\nup = true\n[vaults]\nalpha = "../a"\n', "vault alpha: up is no option of build"),
+        ):
+            with self.subTest(text=text):
+                if text:
+                    self.toml(text)
+                else:
+                    os.remove(os.path.join(self.site, "site.toml"))
+                res = run("site", "build", self.site)
+                self.assertEqual(res.returncode, 2)
+                self.assertIn(error, res.stderr)
+
+    def test_watch_rebuilds_the_vault_changed_and_restarts_on_site_toml(self):
+        watch = Background("site", "watch", self.site)
+        try:
+            self.assertRegex(watch.line(), r"^\d\d:\d\d:\d\d alpha: built 2 pages: .*alpha\.html")
+            self.assertIn("beta: built 2 pages", watch.line())
+            write(os.path.join(self.tmp.name, "b", "C.md"), "Page C.\n")
+            self.assertIn("beta: built 3 pages", watch.line())
+            with self.assertRaises(queue.Empty):  # alpha left alone
+                watch.line(timeout=1)
+            text = read(os.path.join(self.site, "site.toml"))
+            self.toml(text + "broken =\n")
+            self.assertIn("site.toml: ", watch.line())
+            self.assertIn("site.toml fails to load, watching goes on as before", watch.line())
+            self.toml(text + 'gamma = "../a"\n')
+            self.assertIn("site.toml changed, restarting", watch.line())
+            lines = [watch.line(), watch.line(), watch.line()]
+            self.assertIn("gamma: built 2 pages", lines[2])
+            self.assertIn('href="gamma"', read(os.path.join(self.pages, "index.html")))
+        finally:
+            watch.stop()
+
+    def test_init_runs_copier(self):
+        calls = []
+        with (
+            mock.patch("shutil.which", lambda name: f"/bin/{name}" if name == "uvx" else None),
+            mock.patch("subprocess.call", lambda command: calls.append(command) or 0),
+        ):
+            res = run("site", "init", "mysite", "--", "--data", "host=wiki.example.com")
+            self.assertEqual(res.returncode, 0)
+            res = run("site", "init", "other", "--template", "gh:me/tpl")
+        self.assertEqual(
+            calls[0], ["uvx", "copier", "copy", "--vcs-ref", "HEAD", "--data", "host=wiki.example.com", ROOT, "mysite"]
+        )
+        self.assertEqual(calls[1], ["uvx", "copier", "copy", "gh:me/tpl", "other"])
+
+    def test_init_needs_copier(self):
+        with mock.patch("shutil.which", lambda name: None):
+            res = run("site", "init", "mysite")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("site init runs copier", res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,7 @@ uwiki ls     <paths> [--external | --refs] [-z] [--only FILE...]
 uwiki stats  <paths> [--by folder|KEY] [--top N] [--json]
 uwiki wrap   <paths> [-w 70] [--check]
 uwiki mv     <from> <to> [--dry-run]
+uwiki site   build|watch [SITE] [-q] | init FOLDER [-- copier options]
 uwiki lsp
 ```
 
@@ -91,6 +92,35 @@ Rewraps paragraphs and list items longer than `-w 70`, `--check` reports them.
 ## mv
 
 Moves a page, folder or attachment rewriting every link to it, with `git mv` in a git work tree.
+
+## site
+
+A site is a folder whose `site.toml` lists vaults, for a web server to serve each at `/<name>`
+and the index of them at `/`:
+
+```toml
+title = "wiki.example.com"   # of the index page
+out = "pages"                # default, relative to the site folder
+
+[build]                      # options of build for every vault, as on the command line
+up = "./"                    # the logo leads to the index
+live = true                  # open pages reload once rebuilt
+
+[vaults]                     # name = "path", ~ and relative paths allowed; the name is the URL
+notes = "~/notes"
+docs = { path = "~/src/app/docs", title = "App", exclude = ["drafts"] }
+```
+
+- `site build` builds every vault into `<out>/<name>.html`, its `uwiki.toml` giving defaults,
+  `[build]` and then the vault's own table overriding them, and writes `<out>/index.html`;
+  a vault whose folder is missing is skipped with a warning and exit code 1
+- `site watch` writes the index, builds every vault, then each again on its change, in one process
+  watching the folders of all, as `watch` does one; it restarts on change of uwiki and of `site.toml`,
+  as a vault added or removed changes the index, unless `site.toml` fails to load
+- the index lists the vaults with the time each was built, from the `Last-Modified` the web server gives
+- `site init FOLDER` makes a site from the [copier](https://copier.readthedocs.io) template in `site/`:
+  oauth2-proxy with Google login, a systemd unit running `site watch`, mise tasks;
+  `copier update` in the site takes later versions
 
 ## lsp
 

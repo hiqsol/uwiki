@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{title}</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1f2328; --muted: #656d76; --bg: #ffffff; --link: #0969da; --line: #d0d7de; --accent: #4f64ee; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6edf3; --muted: #8d96a0; --bg: #0d1117; --link: #4493f8; --line: #30363d; --accent: #7c93ff; }
+  }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 40rem; margin: 3rem auto; padding: 0 16px; }
+  h1 { margin: 0 0 1rem; }
+  h1 svg { display: block; height: 2.5rem; width: auto; }
+  h1 .a { fill: var(--accent); }
+  h1 .i { fill: currentColor; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { display: flex; justify-content: space-between; gap: 1rem; padding: .6rem 0; border-bottom: 1px solid var(--line); }
+  a { color: var(--link); text-decoration: none; font-weight: 600; }
+  a:hover { text-decoration: underline; }
+  time { color: var(--muted); font-size: .9rem; white-space: nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1 title="{title}">{logo}</h1>
+  <ul>
+{items}  </ul>
+</main>
+<script>
+  const ago = (date) => {
+    const s = (Date.now() - date) / 1000;
+    const units = [[86400, 'day'], [3600, 'hour'], [60, 'minute']];
+    for (const [n, unit] of units) if (s >= n) { const k = Math.floor(s / n); return k + ' ' + unit + (k > 1 ? 's' : '') + ' ago'; }
+    return 'just now';
+  };
+  for (const el of document.querySelectorAll('time[data-page]')) {
+    fetch(el.dataset.page, { method: 'HEAD', cache: 'no-cache' }).then((r) => {
+      const modified = r.ok && r.headers.get('Last-Modified');
+      if (!modified) return;
+      const date = new Date(modified);
+      el.dateTime = date.toISOString();
+      el.title = date.toLocaleString();
+      el.textContent = 'built ' + ago(date);
+    }).catch(() => {});
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,27 @@
+# oauth2-proxy alpha config: Google login in front of static files in /pages
+# ${VAR} are taken from the environment, see .env
+server:
+  bindAddress: 0.0.0.0:4180
+providers:
+  - id: google
+    provider: google
+    clientID: ${UWIKI_OAUTH_CLIENT_ID}
+    clientSecret: ${UWIKI_OAUTH_CLIENT_SECRET}
+    loginURLParameters:
+      - name: approval_prompt
+        default: [auto]
+upstreamConfig:
+  upstreams:
+    # /<vault> and /<vault>.html serve pages/<vault>.html
+    - id: vault
+      path: ^/([^/.][^/]*?)(\.html)?$
+      rewriteTarget: /$1.html
+      uri: file:///pages/
+    - id: pages
+      path: /
+      uri: file:///pages/
+injectResponseHeaders:
+  - name: Cache-Control
+    values:
+      - secretSource:
+          value: no-cache

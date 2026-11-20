@@ -3,6 +3,8 @@
 import argparse
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -18,6 +20,7 @@ from .ls import Listing
 from .lsp import Server
 from .mention import link_mentions
 from .mv import Move, MoveError
+from .sites import Site
 from .stats import Stats
 from .vault import Filter, Selection, Vaults
 from .watch import RESTARTED, Restart, Watcher, restart
@@ -89,6 +92,88 @@ def serve(args):
     finally:
         if tmp:
             tmp.cleanup()
+
+
+def site(args):
+    if args.site_command == "init":
+        return site_init(args)
+    site = Site.load(args.site, vault_build)
+    if args.site_command == "watch":
+        site.watch(quiet=args.quiet)
+        return 0
+    return site.build()
+
+
+SITE_SETS = {"output", "html", "md"}  # the site writes <out>/<name>.html
+
+
+def vault_build(name, path, output, options):
+    """Build of a vault of a site as `uwiki build path -o output` makes it, the vault config giving defaults,
+    the options of the site given as on the command line; with the option defaults the config gives,
+    for watching to restart on their change."""
+    top = parser()
+    argv = ["build", path, "-o", output, *site_argv(top.commands["build"], name, options)]
+    args = top.parse_args(argv)
+    defaults = config_defaults(top, args)
+    if defaults:
+        top.commands["build"].set_defaults(**defaults)
+        args = top.parse_args(argv)
+    return make_build(args), given_options(args)
+
+
+def site_argv(p, name, options):
+    """Command line options of build that site.toml options of vault name stand for, ConfigError for unknown ones."""
+    dests = {a.dest: a for a in p._actions if a.dest not in NOT_OPTIONS | SITE_SETS}
+    res = []
+    for key, value in options.items():
+        dest, flag = key.replace("-", "_"), "--" + key.replace("_", "-")
+        action = dests.get(dest)
+        if isinstance(action, argparse._StoreTrueAction) and isinstance(value, bool):
+            res += [flag] if value else []
+        elif f"no_{dest}" in dests and isinstance(value, bool):
+            res += [] if value else [f"--no-{key.replace('_', '-')}"]
+        elif isinstance(action, argparse._AppendAction) and isinstance(value, (str, list)):
+            res += [f"{flag}={v}" for v in ([value] if isinstance(value, str) else value)]
+        elif type(action) is argparse._StoreAction and isinstance(value, str):
+            res.append(f"{flag}={value}")
+        else:
+            raise ConfigError(f"vault {name}: {key} is no option of build, or not of this type")
+    return res
+
+
+TEMPLATE = "gh:hiqsol/uwiki"
+CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # of src/uwiki/cli.py
+
+
+def copier():
+    """Command running copier: installed, else by uvx or pipx; None when none is there."""
+    if shutil.which("copier"):
+        return ["copier"]
+    if shutil.which("uvx"):
+        return ["uvx", "copier"]
+    if shutil.which("pipx"):
+        return ["pipx", "run", "copier"]
+    return None
+
+
+def site_template(args):
+    """Template and its git ref: given ones, else this uwiki checkout with its changes, else the release of
+    this uwiki on GitHub."""
+    if args.template:
+        return args.template, args.vcs_ref
+    if os.path.isfile(os.path.join(CHECKOUT, "copier.yml")) and os.path.isdir(os.path.join(CHECKOUT, "site")):
+        return CHECKOUT, args.vcs_ref or "HEAD"
+    return TEMPLATE, args.vcs_ref or f"v{__version__}"
+
+
+def site_init(args):
+    command = copier()
+    if not command:
+        raise UsageError("site init runs copier: install it, as by uv tool install copier, or have uvx or pipx")
+    template, ref = site_template(args)
+    extra = args.copier[1:] if args.copier[:1] == ["--"] else args.copier
+    ref_args = ["--vcs-ref", ref] if ref else []
+    return subprocess.call([*command, "copy", *ref_args, *extra, template, args.folder])
 
 
 def mv(args):
@@ -542,6 +627,34 @@ def parser():
     p.add_argument("--check", action="store_true", help="report lines to rewrap instead, exit 1 if any")
     add_filter(p)
     p.set_defaults(func=wrap)
+    p = commands.add_parser(
+        "site",
+        prog="uwiki site",
+        usage="%(prog)s {build,watch} [SITE] | init FOLDER",
+        help="build the vaults site.toml lists into one folder with an index page, watch them; init makes a site",
+        description="Site of vaults: site.toml lists them as name = path, each is built into <out>/<name>.html "
+        "for a web server to serve at /<name>, the index of them into <out>/index.html.",
+    )
+    p.set_defaults(func=site)
+    site_commands = p.add_subparsers(dest="site_command", required=True, metavar="command")
+    for name, help in (
+        ("build", "build every vault and the index once"),
+        ("watch", "write the index, build every vault, then each again on its change; restart on site.toml change"),
+    ):
+        sp = site_commands.add_parser(name, help=help, prog=f"uwiki site {name}")
+        sp.add_argument("site", nargs="?", default=".", metavar="SITE", help="site folder or its site.toml, default: .")
+        if name == "watch":
+            add_watch_options(sp)
+    sp = site_commands.add_parser(
+        "init",
+        help="make a site from the copier template of uwiki",
+        prog="uwiki site init",
+        usage="%(prog)s FOLDER [--template SRC] [--vcs-ref REF] [-- COPIER OPTIONS]",
+    )
+    sp.add_argument("folder", metavar="FOLDER", help="folder to make the site in")
+    sp.add_argument("--template", help=f"default: {TEMPLATE}, or this uwiki checkout")
+    sp.add_argument("--vcs-ref", help="git ref of the template")
+    sp.add_argument("copier", nargs="*", metavar="COPIER OPTION", help="options of copier copy, after --")
     p = commands.add_parser(
         "lsp",
         prog="uwiki lsp",

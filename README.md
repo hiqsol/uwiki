@@ -24,6 +24,7 @@ uwiki build docs             # docs.html and docs.md, one file each
 uwiki serve docs --open      # serve the HTML, rebuilding and reloading on change
 uwiki check docs --orphans   # broken links, front matter, unlinked pages
 uwiki mv docs/A.md docs/B.md # move a page rewriting every link to it
+uwiki site init mysite       # site of several vaults behind login, see site watch
 ```
 
 `uwiki <command> --help` lists all options, [docs](docs/README.md) tell everything:

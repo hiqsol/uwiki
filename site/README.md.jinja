@@ -1,0 +1,39 @@
+# {{ host }}
+
+Private site of [uwiki](https://github.com/hiqsol/uwiki) vaults behind Google login,
+made by `uwiki site init`, `copier update` takes later versions of the template.
+
+- `site.toml` lists vaults as `name = "path"`, each is built into `pages/<name>.html`
+  and shown at `https://{{ host }}/<name>`, the index of them at `/`
+- `uwiki site watch`, run by the systemd unit `uwiki-{{ host }}.service`, writes the index,
+  builds every vault and each again on its change; it restarts on change of `site.toml` and of uwiki;
+  keeping the vault folders fresh is left to Syncthing, git or whatever owns them
+- `oauth2-proxy` serves `pages/` to the emails in `config/allowed-emails`,
+  through `nginx-proxy` with a Let's Encrypt certificate
+- open vault pages reload once rebuilt, as `live = true` in `site.toml` makes them
+
+## Setup
+
+1. `.env` from `.env.example`: a Google OAuth client with redirect URI `https://{{ host }}/oauth2/callback`
+2. vaults in `site.toml`
+3. `mise trust`, then `mise run install` starts the unit, `mise run up` the web server
+
+## Use
+
+- `mise tasks` lists tasks
+- vault added or removed in `site.toml`: the unit takes it by itself
+- `config/allowed-emails` changed: `mise run restart`
+- build options of a vault: its own table in `site.toml`, or `uwiki.toml` in the vault
+- `mise run journal` follows build errors
+
+## Files
+
+| Path | |
+|------|-|
+| `site.toml` | vaults to publish |
+| `config/oauth2-proxy.yml` | Google provider, `pages/` upstream, `Cache-Control: no-cache` |
+| `config/allowed-emails` | who may log in |
+| `docker-compose.yml` | oauth2-proxy on the `{{ proxy_network }}` network, 30 day session |
+| `mise.toml` | tasks: web server, builds, systemd unit |
+| `systemd/site.service` | the unit, `@DIR@` replaced by `mise run install` |
+| `pages/`, `.env` | generated, not in git |
