@@ -1362,6 +1362,25 @@ class MentionTest(unittest.TestCase):
             res.stderr,
         )
 
+    def test_code_spans_wrapped_over_lines_have_no_mentions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(os.path.join(tmp, "Star.md"), "Star.\n")
+            write(os.path.join(tmp, "Moon.md"), "Moon.\n")
+            write(
+                os.path.join(tmp, "Space.md"),
+                "1. Writes `Star: S1 ->\n   Moon` then ``a ` Star\n   Moon``\n2. A ` Star\n3. A ` Moon\n\nA Star\n",
+            )
+            res = run("check", ".", "--mentions", "--mentions-every", cwd=tmp)
+        self.assertEqual(
+            res.stdout.splitlines(),
+            [
+                "./Space.md:4: warning: unlinked mention: Star",
+                "./Space.md:5: warning: unlinked mention: Moon",
+                "./Space.md:7: warning: unlinked mention: Star",
+            ],
+            res.stderr,
+        )
+
     def test_generated_blocks_have_no_mentions(self):
         with tempfile.TemporaryDirectory() as tmp:
             write(os.path.join(tmp, "Star.md"), "Star.\n")

@@ -127,7 +127,7 @@ class Mentions:
         wrapped from the line before covers: `Star` of `Twilight\\nStar`, `Imperium` of `Twilight\\nImperium`
         are no mentions."""
         res, bold, generated = [], False, False  # bold wrapped from the line before, inside a generated block
-        for n, line in Converter.prose(text):
+        for n, line in self.code_spans(Converter.prose(text)):
             if line.lstrip().startswith(Index.OPENING):
                 generated = True
             if generated:
@@ -161,6 +161,40 @@ class Mentions:
                     wrapped = indent + m.end() - ends - 1
             yield n, line, spill
             spill = wrapped
+
+    BACKTICKS = re.compile(r"`+")
+    BLOCK_START = re.compile(r"\s*(?:[-*+]|\d+[.)])(?:\s|$)")
+
+    @classmethod
+    def code_spans(cls, lines):
+        """Line indexes and lines with code spans blanked, those wrapped over lines of a paragraph too: a run of
+        backticks opens one the next run as long closes, an unclosed run is plain text."""
+        block = []  # consecutive lines of a paragraph or list item
+
+        def flush():
+            joined = "\n".join(line for _, line in block)
+            runs, chars, i = list(cls.BACKTICKS.finditer(joined)), list(joined), 0
+            while i < len(runs):
+                close = next((j for j in range(i + 1, len(runs)) if len(runs[j][0]) == len(runs[i][0])), None)
+                if close is None:
+                    i += 1
+                    continue
+                for k in range(runs[i].start(), runs[close].end()):
+                    if chars[k] != "\n":
+                        chars[k] = " "
+                i = close + 1
+            yield from zip((n for n, _ in block), "".join(chars).split("\n"), strict=True)
+            block.clear()
+
+        for n, line in lines:
+            boundary = not line.strip() or Converter.HEADING.match(line) or line.lstrip().startswith(Index.OPENING)
+            if block and (boundary or block[-1][0] != n - 1 or cls.BLOCK_START.match(line)):
+                yield from flush()
+            block.append((n, line))
+            if boundary:
+                yield from flush()
+        if block:
+            yield from flush()
 
     def link(self, mention, source, table=False):
         """Wiki link a mention becomes: `[[Star]]`, `[[Star]]s`, `[[ForceDiscard|Force discard]]`,
