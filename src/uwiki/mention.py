@@ -27,8 +27,8 @@ class Mention:
 
 class Mentions:
     """Titles and aliases as whole words, plurals too, with the first letter as written and the rest in any case,
-    outside code, headings, links, bold definitions and generated blocks `index` fills from front matter;
-    terms naming two pages are left out."""
+    outside code, headings, links, bold definitions, italic words and titles and generated blocks `index` fills
+    from front matter; terms naming two pages are left out."""
 
     SKIP = re.compile(
         r"""(`+).*?\1|!?\[\[.*?\]\]|!?\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])|<[^>]*>|https?://\S+"""
@@ -163,12 +163,17 @@ class Mentions:
             spill = wrapped
 
     BACKTICKS = re.compile(r"`+")
+    # *italic* or _italic_, no bold: a title, *Rules of Play*, or a word, *Hidden* information, not a term
+    EMPHASIS = re.compile(
+        r"(?<![*\w\\])\*(?![*\s])[^*]*?[^*\s\\]\*(?![*\w])|(?<![*\w\\])\*[^*\s]\*(?![*\w])"
+        r"|(?<![_\w\\])_(?![_\s])[^_]*?[^_\s\\]_(?![_\w])|(?<![_\w\\])_[^_\s]_(?![_\w])"
+    )
     BLOCK_START = re.compile(r"\s*(?:[-*+]|\d+[.)])(?:\s|$)")
 
     @classmethod
     def code_spans(cls, lines):
-        """Line indexes and lines with code spans blanked, those wrapped over lines of a paragraph too: a run of
-        backticks opens one the next run as long closes, an unclosed run is plain text."""
+        """Line indexes and lines with code spans and italics blanked, those wrapped over lines of a paragraph too:
+        a run of backticks opens a code span the next run as long closes, an unclosed run is plain text."""
         block = []  # consecutive lines of a paragraph or list item
 
         def flush():
@@ -183,6 +188,10 @@ class Mentions:
                     if chars[k] != "\n":
                         chars[k] = " "
                 i = close + 1
+            for m in cls.EMPHASIS.finditer("".join(chars)):
+                for k in range(m.start(), m.end()):
+                    if chars[k] != "\n":
+                        chars[k] = " "
             yield from zip((n for n, _ in block), "".join(chars).split("\n"), strict=True)
             block.clear()
 

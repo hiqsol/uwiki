@@ -1458,6 +1458,24 @@ class LinkMentionTest(unittest.TestCase):
             )
             self.assertEqual(run("check", ".", "--mentions", cwd=tmp).stdout, "")
 
+    def test_italics_are_no_mentions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(os.path.join(tmp, "Play.md"), "Play.\n")
+            write(os.path.join(tmp, "Hidden.md"), "Hidden.\n")
+            text = (
+                "* Read *Rules of Play*, _Hidden_ information, *Rules of\n  Play* wrapped, a *P* letter\n"
+                "* Hidden_ones and snake_Play_case, \\*Play\\*, a * Play * with spaces, **Play** in bold\n"
+            )
+            write(os.path.join(tmp, "index.md"), text)
+            res = run("link", ".", "--mentions-every", cwd=tmp)
+            self.assertEqual(
+                read(os.path.join(tmp, "index.md")),
+                "* Read *Rules of Play*, _Hidden_ information, *Rules of\n  Play* wrapped, a *P* letter\n"
+                "* Hidden_ones and snake_Play_case, \\*[[Play]]\\*, a * [[Play]] * with\n"
+                "  spaces, **Play** in bold\n",
+                res.stderr,
+            )
+
     def test_ignored_terms_match_in_any_case(self):
         with tempfile.TemporaryDirectory() as tmp:
             write(os.path.join(tmp, "CLAUDE.md"), "# CLAUDE\n")

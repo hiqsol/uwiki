@@ -60,6 +60,8 @@ as `path:line: message`, exits 1 if any:
 
 Links the plain text mentions `check --mentions` warns about: `[[Star]]s`, the first one of each page
 a page does not link yet, by name or path, every one with `--mentions-every`.
+Code, links, bold definitions and italics are left alone: italics keep a title, `*Rules of Play*`,
+or a capitalized word, `*Hidden* information`, unlinked.
 
 ## llms
 

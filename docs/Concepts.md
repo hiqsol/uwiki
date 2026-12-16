@@ -39,6 +39,7 @@ What points somewhere is a link once rendered; the source says how explicitly:
 - a **link** is written as one, `[[Page]]` or `[text](Page.md)`, two syntaxes of one thing
 - a **mention** is a page title or alias in plain text, fuzzy: plurals, any case, a term two pages share;
   `check --mentions` warns about it and `link` rewrites it into a link once, a human deciding where it leads
+  outside code, links, bold definitions and italics: `*Rules of Play*`, `*Hidden* information` stay text
 - a **ref** is a record id in plain text under a configured prefix, `P:24`, `doc:245`, `HQD-640`, exact:
   linked at every render, never rewritten, as the text is a value the database, tracker and agents share too
 
