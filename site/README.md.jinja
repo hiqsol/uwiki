@@ -3,8 +3,9 @@
 Private site of [uwiki](https://github.com/hiqsol/uwiki) vaults behind Google login,
 made by `uwiki site init`, `copier update` takes later versions of the template.
 
-- `site.toml` lists vaults as `name = "path"`, each is built into `pages/<name>.html`
-  and shown at `https://{{ host }}/<name>`, the index of them at `/`
+- `site.toml` lists vaults as `name = "path"`, each is built into `pages/<name>/index.html`,
+  the files its pages reference copied into `pages/<name>/files/`,
+  and shown at `https://{{ host }}/<name>/`, the index of them at `/`
 - `uwiki site watch`, run by the systemd unit `uwiki-{{ host }}.service`, writes the index,
   builds every vault and each again on its change; it restarts on change of `site.toml` and of uwiki;
   keeping the vault folders fresh is left to Syncthing, git or whatever owns them

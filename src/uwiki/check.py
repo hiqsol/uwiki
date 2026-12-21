@@ -7,6 +7,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import unquote
 
+from . import files
+from .attachments import parse_size, show_size
 from .config import Config
 from .convert import Converter
 from .mention import Mentions
@@ -33,6 +35,8 @@ class CheckOptions:
     stale_days: int = 0
     stale_date: tuple = ()
     stale_until: str = ""
+    unused_files: bool = False
+    max_file_size: int = 0
 
     @classmethod
     def from_values(cls, values):
@@ -41,7 +45,9 @@ class CheckOptions:
         res = {}
         for key, value in values.items():
             name = key.replace("-", "_")
-            if name in names:
+            if name == "max_file_size":
+                res[name] = parse_size(value) if value else 0
+            elif name in names:
                 res[name] = tuple(value) if isinstance(value, list) else value
             elif name.startswith("no_") and name[3:] in names:
                 res[name[3:]] = not value
@@ -51,13 +57,15 @@ class CheckOptions:
 class CheckConverter(Converter):
     """Converts page like renderer does, reports what would render broken."""
 
-    IMAGE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)\)")
     NUMBERED = re.compile(r"^([ \t]*)(\d+)\. ")
+    FILE_EXT = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,5}")
 
-    def __init__(self, page, scanner, report, options):
+    def __init__(self, page, scanner, report, options, used=None, warn=None):
         super().__init__(page, scanner)
         self.report = report
+        self.warn = warn or report
         self.options = options
+        self.used = used if used is not None else set()  # attachments pages reference
         self.mode = "md"
         self.lists = []  # [indent, last number] of open numbered lists, outermost first
         self.blank = False
@@ -67,12 +75,41 @@ class CheckConverter(Converter):
             self.check_numbering(raw, self.line + n)
         return super().process_line(line)
 
-    def process_links(self, text):
-        res = super().process_links(text)
-        for src in self.IMAGE.findall(text):
-            if "://" not in src and not (Path(self.source.fullpath).parent / src).exists():
-                self.report(self.line, f"missing image: {src}")
-        return res
+    def markdown_image(self, match):
+        if not match[1]:
+            self.check_file(match[3], self.line_of(match), "image")
+        return super().markdown_image(match)
+
+    def html_src(self, match):
+        self.check_file(match[6], self.line_of(match), "file")
+        return super().html_src(match)
+
+    def check_file(self, href, line, kind):
+        """A local image or raw HTML source names a file in the vault."""
+        if not href or not self.is_local(href) or href.startswith("#"):
+            return
+        path = unquote(href).partition("#")[0].partition("?")[0]
+        if Scanner.vault_path(path, self.source.path) is None:
+            return self.report(line, f"{kind} leaves vault: {href}")
+        if self.file_ref(href) is None:
+            self.report(line, f"missing {kind}: {href}")
+
+    def file_src(self, path, image=False):
+        """Notes the attachment as used, reports a Git LFS pointer in its place and a file over the size."""
+        path = os.path.abspath(path)
+        if path not in self.used:  # once a check
+            self.used.add(path)
+            self.check_attachment(path)
+        return super().file_src(path, image)
+
+    def check_attachment(self, path):
+        rel = os.path.relpath(path, self.scanner.path).replace(os.sep, "/")
+        if files.is_lfs_pointer(path):
+            self.report(self.line, f"Git LFS pointer, not the file: {rel}")
+        limit = self.options.max_file_size
+        if limit and os.path.getsize(path) > limit:
+            size = show_size(os.path.getsize(path))
+            self.warn(self.line, f"file over {show_size(limit)}: {rel}, {size}")
 
     def markdown_link(self, match):
         if not match[1]:
@@ -100,7 +137,10 @@ class CheckConverter(Converter):
                 self.report(line, f"missing item: {href}")
         file = os.path.join(os.path.dirname(self.source.fullpath), path)
         if path and not os.path.exists(file):
-            return self.report(line, f"link differs from file name: {href}" if target else f"unresolved link: {href}")
+            if target:
+                return self.report(line, f"link differs from file name: {href}")
+            named_file = self.FILE_EXT.fullmatch(Path(path).suffix) and not path.lower().endswith(".md")
+            return self.report(line, f"missing file: {href}" if named_file else f"unresolved link: {href}")
         if target is None and path.lower().endswith(".md"):
             return self.report(line, f"unresolved link: {href}")
         if path and os.path.isdir(file) and not self.options.folder_links:
@@ -126,8 +166,11 @@ class CheckConverter(Converter):
         name, heading, item, _ = self.parse_target(text)
         target = self.scanner.resolve(name, self.source.path) if name else self.source
         if target is None:
+            if heading and self.attachment(text):
+                return  # doc.pdf#page=3
             if heading or item or not self.attachment(text):
-                self.report(self.line, f"unresolved link: [[{name}]]")
+                named_file = self.FILE_EXT.fullmatch(Path(name).suffix) and not name.lower().endswith(".md")
+                self.report(self.line, f"missing file: [[{name}]]" if named_file else f"unresolved link: [[{name}]]")
             return
         node = target.source
         if (
@@ -180,6 +223,7 @@ class Checker:
         self.configs = {}  # scanner: its vault config
         self.today = today or datetime.now(UTC).date()
         self.edges = {}  # (page, key): pages its page valued key names
+        self.used = {}  # scanner: attachments the checked pages reference
 
     def check(self):
         for scanner, page, shown in self.vaults.files():
@@ -191,6 +235,8 @@ class Checker:
             self.check_unlisted()
         if self.options.mentions:
             self.check_mentions()
+        if self.options.unused_files:
+            self.check_unused_files()
         self.check_layers()
         self.check_acyclic()
         self.check_inverse()
@@ -359,6 +405,21 @@ class Checker:
                     self.add(page, shown, mention.line + 1, f"own term not bold: {mention.text}", True)
                 else:
                     self.add(page, shown, mention.line + 1, f"unlinked mention: {mention.text}", True)
+
+    def check_unused_files(self):
+        """Attachments of the vault no checked page references, by name or path, as `path: unused file`."""
+        prefixes = {}  # scanner: how paths of its files are shown, as its checked pages are
+        for page, (scanner, shown) in self.checked.items():
+            rel = os.path.relpath(page.source.fullpath, scanner.path)
+            if scanner not in prefixes and shown.endswith(rel):
+                prefixes[scanner] = shown[: len(shown) - len(rel)]
+        for scanner in {scanner for scanner, _ in self.checked.values()}:
+            used = self.used.get(scanner, set())
+            for path in sorted(scanner.file_paths(pages=False)):
+                if os.path.abspath(path) not in used and os.path.basename(path) != "uwiki.toml":
+                    rel = os.path.relpath(path, scanner.path)
+                    shown = prefixes[scanner] + rel if scanner in prefixes else os.path.relpath(path)
+                    self.problems.append(f"{shown}: unused file")
 
     def check_unlisted(self):
         """Warns about pages and folders their folder page does not link, as contents should."""
@@ -549,5 +610,6 @@ class Checker:
         if page.folder and page.folder.shadowed_index() is page:
             report(1, Scanner.shadowed_message(page.folder))
         self.check_refs(scanner, page, front, report)
-        converter = CheckConverter(page, scanner, report, self.options)
+        warn = lambda line, msg: self.add(page, shown, line, msg, True)
+        converter = CheckConverter(page, scanner, report, self.options, self.used.setdefault(scanner, set()), warn)
         converter.read()

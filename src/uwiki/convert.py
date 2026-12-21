@@ -5,9 +5,10 @@ import html
 import os
 import re
 from pathlib import Path
+from types import MappingProxyType
 from urllib.parse import quote, unquote
 
-from . import render
+from . import files, render
 from .refs import Refs
 from .vault import FRONT_MATTER, TITLE, cebabize, read_aliases, read_text, titleize
 
@@ -20,6 +21,12 @@ class Converter:
     CALLOUT = re.compile(r"^>\s*\[!([\w-]+)\]([+-]?)[ \t]*(.*?)\s*$")
     WIKILINK = re.compile(r"(!?)\[\[(.+?)\]\]")
     MD_LINK = re.compile(r"""(`+).*?\1|(?<!!)\[([^\]]*)\]\(([^)\s]+)(?:[ \t]+(?:"[^"]*"|'[^']*'))?\)""")
+    MD_IMAGE = re.compile(r"""(`+).*?\1|!\[([^\]]*)\]\(<?([^)\s<>]+)>?(?:[ \t]+(?:"([^"]*)"|'([^']*)'))?\)""")
+    HTML_SRC = re.compile(
+        r"""(<(img|video|audio|source|track|iframe|embed)\b[^>]*?\s)(src|poster)(\s*=\s*)(["'])([^"'<>]*)\5""",
+        re.IGNORECASE,
+    )
+    SCHEME_MODES = MappingProxyType({"gh-dark-mode-only": "dark-only", "gh-light-mode-only": "light-only"})
     LINK_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*(<[^>\s]*>|\S+)")
     BLOCK_START = re.compile(r"^\s*(?:[-*+] |\d+[.)] |>|#{1,6}\s|```|~~~)")
     EMBED_LINE = re.compile(r"^\s*!\[\[([^\]]+)\]\]\s*$")
@@ -31,7 +38,7 @@ class Converter:
         r"^[ \t]*(?:>[ \t]?)*(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?(?:#{1,6}[ \t]+)?"
         r"(?:\|[ \t]*)?"
     )
-    IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".avif"})
+    IMAGE_EXTS = files.IMAGE_EXTS
     FRONT_MATTER = FRONT_MATTER
 
     def __init__(self, page, scanner, outdir=".", stack=(), source=None, scope=None):
@@ -349,7 +356,60 @@ class Converter:
         return f"{page.anchor}--{cebabize(heading)}"
 
     def links(self, text):
+        text = self.outside_code(text, lambda part: self.HTML_SRC.sub(self.html_src, part))
+        text = self.MD_IMAGE.sub(self.markdown_image, text)
         return self.outside_code(self.MD_LINK.sub(self.markdown_link, text), self.process_links)
+
+    def line_of(self, match):
+        return self.line + match.string.count("\n", 0, match.start())
+
+    def markdown_image(self, match):
+        """Image of a vault file or a downloaded remote one as the media it is, others as written."""
+        if match[1]:
+            return match[0]
+        href = match[3]
+        path = self.file_ref(href, self.line_of(match), image=True) or self.remote_file(href)
+        if path is None:
+            return match[0]
+        fragment = unquote(href).partition("#")[2]
+        return self.media(path, match[2], alt=match[2], title=match[4] or match[5] or "", fragment=fragment)
+
+    def html_src(self, match):
+        """`src` of raw HTML media pointing at a vault file as an embed of it does."""
+        value = match[6]
+        image = match[2].lower() == "img" and match[3].lower() == "src"
+        path = self.file_ref(value, self.line_of(match), image=image)
+        if path is None and image:
+            path = self.remote_file(value)
+        if path is None:
+            return match[0]
+        fragment = unquote(value).partition("#")[2]
+        src = self.file_src(path, image=image)
+        if src.startswith("asset:"):
+            return f"{match[1]}data-asset{match[4]}{match[5]}{src[6:]}{match[5]}"
+        src += f"#{quote(fragment, safe='=&')}" if fragment else ""
+        return f"{match[1]}{match[3]}{match[4]}{match[5]}{html.escape(src)}{match[5]}"
+
+    def file_ref(self, href, line=None, image=False):
+        """File in the vault a path relative to the page names, not a page; None for others."""
+        if not self.is_local(href):
+            return None
+        path = unquote(href).partition("#")[0].partition("?")[0]
+        return self.scanner.file_at(path, self.source.path) if path else None
+
+    def remote_file(self, href):
+        """Downloaded copy of a remote image when the build downloads them, else None."""
+        files = getattr(self.scope, "files", None)
+        if files is None or not href.startswith(("http://", "https://")):
+            return None
+        return files.remote(href) if files.options.download else None
+
+    def file_src(self, path, image=False):
+        """URL the page gives for an attachment: as the build's attachments say, else a path from the output."""
+        files = getattr(self.scope, "files", None)
+        if files is not None:
+            return files.src(path, image=image and self.mode == "html")
+        return quote(os.path.relpath(path, self.outdir).replace(os.sep, "/"))
 
     @property
     def refs(self):
@@ -402,13 +462,26 @@ class Converter:
     def markdown_link(self, match):
         if match[1]:
             return match[0]
-        href = self.local_href(match[3], self.line + match.string.count("\n", 0, match.start()))
+        href = self.local_href(match[3], self.line_of(match))
+        if href is None:
+            href = self.file_href(match[3], self.line_of(match))
         return match[0] if href is None else f"[{match[2]}]({href})"
 
     def link_definition(self, match):
         """Reference link definition `[ref]: path.md#heading` points where inline link would."""
-        href = self.local_href(match[1].strip("<>"), self.line)
+        written = match[1].strip("<>")
+        href = self.local_href(written, self.line)
+        if href is None:
+            href = self.file_href(written, self.line)
         return match[0] if href is None else match[0][: match.start(1) - match.start()] + href
+
+    def file_href(self, written, line):
+        """Where a markdown link to a vault file leads, its fragment kept, as `doc.pdf#page=3`; None for others."""
+        path = self.file_ref(written, line)
+        if path is None:
+            return None
+        fragment = unquote(written).partition("#")[2]
+        return self.file_src(path) + (f"#{quote(fragment, safe='=&')}" if fragment else "")
 
     def local_href(self, href, line=None):
         """Anchor of vault page or heading relative link points at, None for other links."""
@@ -498,36 +571,76 @@ class Converter:
         return self.link(match[2])
 
     def attachment(self, text):
-        return self.scanner.attachment(text.partition("|")[0].removesuffix("\\").strip(), self.source.path)
+        """Attachment a wiki link names, `doc.pdf#page=3` too, None if none."""
+        name = text.partition("|")[0].removesuffix("\\").strip()
+        found = self.scanner.attachment(name, self.source.path)
+        if found is None and "#" in name:
+            found = self.scanner.attachment(name.partition("#")[0].strip(), self.source.path)
+        return found
 
-    def attachment_src(self, path):
-        """Attachment path relative to output, or under the URL a server serves vault files at."""
-        base = getattr(self.scope, "attachment_base", None)
-        if base:
-            return base + quote(os.path.relpath(path, self.scanner.path).replace(os.sep, "/"))
-        return quote(os.path.relpath(path, self.outdir).replace(os.sep, "/"))
+    @staticmethod
+    def file_fragment(text):
+        """Fragment of an attachment wiki link, `page=3` of `doc.pdf#page=3|Doc`."""
+        return text.partition("|")[0].removesuffix("\\").partition("#")[2].strip()
 
     def attachment_link(self, text):
         name, _, description = text.partition("|")
-        src = self.attachment_src(self.attachment(text))
-        return f"[{description.strip() or Path(name.strip()).name}]({src})"
+        path = self.attachment(text)
+        fragment = self.file_fragment(text)
+        src = self.file_src(path) + (f"#{quote(fragment, safe='=&')}" if fragment else "")
+        return f"[{description.strip() or Path(name.partition('#')[0].strip()).name}]({src})"
 
     def embed_file(self, text):
         name, _, size = text.partition("|")
         path = self.attachment(text)
-        src = self.attachment_src(path)
-        name = Path(name.strip()).name
-        if Path(path).suffix.lower() not in self.IMAGE_EXTS:
-            return f"[{name}]({src})"
-        attrs = f'src="{src}"'
-        m = re.fullmatch(r"(\d+)(?:x(\d+))?", size.strip())
-        if m:
-            attrs += f' alt="{html.escape(name)}" width="{m[1]}"'
-            if m[2]:
-                attrs += f' height="{m[2]}"'
-        else:
-            attrs += f' alt="{html.escape(size.strip() or name)}"'
-        return f"<img {attrs} />"
+        name = Path(name.partition("#")[0].strip()).name
+        size = size.strip()
+        m = re.fullmatch(r"(\d+)(?:x(\d+))?", size)
+        alt = name if m else size or name
+        return self.media(
+            path, name, size=m and (int(m[1]), int(m[2]) if m[2] else None), alt=alt, fragment=self.file_fragment(text)
+        )
+
+    def media(self, path, name, size=None, alt="", title="", fragment=""):
+        """Embed of a file by its kind: image with its size, lazily loaded, in one color scheme for
+        `#gh-dark-mode-only` and `#gh-light-mode-only`; video and audio with controls; PDF in a frame at
+        `#page=N`; other files as a link."""
+        kind = files.kind(path)
+        title = f' title="{html.escape(title)}"' if title else ""
+        if kind == "image":
+            src = self.file_src(path, image=True)
+            attrs = f'data-asset="{src[6:]}"' if src.startswith("asset:") else f'src="{html.escape(src)}"'
+            attrs += f' alt="{html.escape(alt)}"'
+            width, height = self.image_size(path, size)
+            if width:
+                attrs += f' width="{width}"'
+            if height:
+                attrs += f' height="{height}"'
+            scheme = self.SCHEME_MODES.get(fragment)
+            if scheme:
+                attrs += f' class="{scheme}"'
+            if self.mode == "html":
+                attrs += ' loading="lazy" decoding="async"'
+            return f"<img {attrs}{title} />"
+        src = html.escape(self.file_src(path))
+        if kind in ("video", "audio"):
+            return f'<{kind} controls preload="metadata" src="{src}"{title}></{kind}>'
+        if kind == "pdf" and self.mode == "html":
+            page = f"#{html.escape(quote(fragment, safe='=&'))}" if fragment else ""
+            return f'<iframe class="pdf" src="{src}{page}" title="{html.escape(name)}" loading="lazy"></iframe>'
+        page = f"#{quote(fragment, safe='=&')}" if fragment else ""
+        return f"[{name}]({src}{page})"
+
+    @staticmethod
+    def image_size(path, size=None):
+        """Width and height an image is shown at: as written, `|300` scaling its own height, else its own."""
+        own = files.image_size(path)
+        if size:
+            width, height = size
+            if height is None and own and own[0]:
+                height = round(width * own[1] / own[0])
+            return width, height
+        return own or (None, None)
 
     def embed_note(self, text):
         name, heading, item, _ = self.parse_target(text)

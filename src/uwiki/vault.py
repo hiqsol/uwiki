@@ -799,6 +799,19 @@ class Scanner:
         path = path.removesuffix(".md")
         return next((node for p, node in self.targets.get(Path(path).name, []) if p == path), None)
 
+    def file_at(self, path, source=""):
+        """Attachment a path relative to the source page names, as markdown links and images give it:
+        a file in the vault, excluded ones too as the link names it, not a page nor hidden; None otherwise."""
+        rel = self.vault_path(path, source)
+        if rel is None or rel in ("", ".") or rel.lower().endswith(".md"):
+            return None
+        if any(part.startswith(".") for part in rel.split("/")):
+            return None
+        full = os.path.join(self.path, *rel.split("/"))
+        if not os.path.isfile(full) or not self.inside(os.path.realpath(full)):
+            return None
+        return full
+
 
 class Vaults:
     """Markdown files under given paths, each with the vault it links in, paths in one vault share it."""

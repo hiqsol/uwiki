@@ -241,9 +241,12 @@ class RenderTest(unittest.TestCase):
 
     def test_embeds(self):
         notes = section(self.content, "my-notes")
-        self.assertIn(f'<img src="{self.src("pic.png")}" alt="pic.png" />', notes)
-        self.assertIn(f'<img src="{self.src("pic.png")}" alt="pic.png" width="100" />', notes)
-        self.assertIn(f'<a href="{self.src("doc.pdf")}">doc.pdf</a>', notes)
+        lazy = 'loading="lazy" decoding="async"'
+        self.assertIn(f'<img src="{self.src("pic.png")}" alt="pic.png" {lazy} />', notes)
+        self.assertIn(f'<img src="{self.src("pic.png")}" alt="pic.png" width="100" {lazy} />', notes)
+        self.assertIn(
+            f'<iframe class="pdf" src="{self.src("doc.pdf")}" title="doc.pdf" loading="lazy"></iframe>', notes
+        )
         self.assertIn(f'<a href="{self.src("doc.pdf")}">the doc</a>', notes)
         embed = re.search(r'<div class="embed">(.*?)</div>', notes, re.DOTALL)[1]
         self.assertIn("<h3>Second Section</h3>", embed)
@@ -641,8 +644,8 @@ class CheckTest(unittest.TestCase):
             [
                 "broken/Bad.md:2: malformed frontmatter: bad line",
                 "broken/Bad.md:5: list number 3, expected 2",
-                "broken/Bad.md:7: unresolved link: [[Missing]]",
                 "broken/Bad.md:7: missing image: nope.png",
+                "broken/Bad.md:7: unresolved link: [[Missing]]",
             ],
             err,
         )
@@ -687,7 +690,7 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(
             lines,
             [
-                "linkcheck/index.md:9: unresolved link: nope.txt",
+                "linkcheck/index.md:9: missing file: nope.txt",
                 "linkcheck/index.md:9: link differs from file name: A.md",
                 "linkcheck/index.md:10: absolute link: /a.md",
                 "linkcheck/index.md:10: missing heading: a.md#dup-2",
@@ -1823,11 +1826,12 @@ class LinkBuildTest(unittest.TestCase):
             res = run("build", LINKCHECK, "--md", "-o", out)
             assert res.returncode == 0, res.stderr
             cls.md = read(os.path.join(out, "linkcheck.md"))
+            cls.notes = quote(os.path.relpath(os.path.join(LINKCHECK, "notes.txt"), out))
 
     def test_wrapped_reference_folder_and_titled_links(self):
         self.assertIn("[wrapped\npage](#b) and [ref page][r] and [titled](#a).", self.md)
         self.assertIn("[r]: #b--section\n[bad]: sub/nope.md\n", self.md)
-        self.assertIn("[folder](#sub) [file](notes.txt)", self.md)
+        self.assertIn(f"[folder](#sub) [file]({self.notes}) [missing file](nope.txt)", self.md)
 
     def test_heading_anchors_as_hosts_make_them(self):
         self.assertIn("[heading](#a) [repeated](#a--dup) [none](#a) [em](#a--em-u)", self.md)
@@ -2157,7 +2161,7 @@ class ServeTest(unittest.TestCase):
             build_id = self.get(url.replace("wiki.html", "__uwiki/build"))[2]
             self.assertIn(f'var BUILD = "{build_id}";', html)
             self.assertIn('<p data-line="1">See', html)
-            self.assertIn('<img src="/__uwiki/files/pic.png" alt="pic.png" />', html)
+            self.assertIn('<img src="/__uwiki/files/pic.png" alt="pic.png" loading="lazy" decoding="async" />', html)
             self.assertEqual(self.get(url.replace("wiki.html", "__uwiki/files/pic.png"))[2], "png")
             with self.assertRaises(HTTPError):
                 self.get(url.replace("wiki.html", "__uwiki/files/A.md"))
@@ -3074,17 +3078,20 @@ class SiteTest(unittest.TestCase):
     def toml(self, text):
         write(os.path.join(self.site, "site.toml"), text)
 
+    def page(self, name):
+        return os.path.join(self.pages, name, "index.html")
+
     def test_builds_every_vault_and_the_index(self):
         res = run("site", "build", self.site)
         self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "", ""))
-        self.assertEqual(sorted(os.listdir(self.pages)), ["alpha.html", "beta.html", "index.html"])
+        self.assertEqual(sorted(os.listdir(self.pages)), ["alpha", "beta", "index.html"])
         index = read(os.path.join(self.pages, "index.html"))
         self.assertIn("<title>Test</title>", index)
-        self.assertIn('<a href="alpha">alpha</a> <time data-page="alpha.html">', index)
-        self.assertIn('<a href="beta">beta</a>', index)
+        self.assertIn('<a href="alpha/">alpha</a> <time data-page="alpha/">', index)
+        self.assertIn('<a href="beta/">beta</a>', index)
         self.assertIn("<svg", index)  # the wordmark
-        alpha, beta = read(os.path.join(self.pages, "alpha.html")), read(os.path.join(self.pages, "beta.html"))
-        self.assertIn('id="up" href="./"', alpha)  # [build] options for every vault
+        alpha, beta = read(self.page("alpha")), read(self.page("beta"))
+        self.assertIn('id="up" href="../"', alpha)  # [build] options for every vault, up from the site root
         self.assertIn("Last-Modified", alpha)
         self.assertIn("<title>Bee site</title>", beta)  # the vault's own table
         self.assertNotIn("Draft.", beta)  # its uwiki.toml still holds
@@ -3095,7 +3102,7 @@ class SiteTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.pages, "index.html")))
         shutil.rmtree(self.pages)
         self.assertEqual(run("site", "build", cwd=self.site).returncode, 0)
-        self.assertTrue(os.path.exists(os.path.join(self.pages, "alpha.html")))
+        self.assertTrue(os.path.exists(self.page("alpha")))
 
     def test_build_retires_removed_vaults(self):
         self.assertEqual(run("site", "build", self.site).returncode, 0)
@@ -3104,16 +3111,16 @@ class SiteTest(unittest.TestCase):
         self.toml('[vaults]\nalpha = "../a"\n')
         res = run("site", "build", self.site)
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertNotIn('href="beta"', read(os.path.join(self.pages, "index.html")))
-        self.assertEqual(sorted(os.listdir(self.pages)), ["alpha.html", "index.html", "manual.html"])
+        self.assertNotIn('href="beta/"', read(os.path.join(self.pages, "index.html")))
+        self.assertEqual(sorted(os.listdir(self.pages)), ["alpha", "index.html", "manual.html"])
 
     def test_missing_folder_is_skipped_and_fails(self):
         self.toml('[vaults]\nalpha = "../a"\ngone = "../gone"\n')
         res = run("site", "build", self.site)
         self.assertEqual(res.returncode, 1)
         self.assertEqual(res.stderr.count("warning: gone: no folder"), 1)
-        self.assertTrue(os.path.exists(os.path.join(self.pages, "alpha.html")))
-        self.assertIn('href="gone"', read(os.path.join(self.pages, "index.html")))
+        self.assertTrue(os.path.exists(self.page("alpha")))
+        self.assertIn('href="gone/"', read(os.path.join(self.pages, "index.html")))
 
     def test_wrong_site_toml(self):
         for text, error in (
@@ -3140,7 +3147,7 @@ class SiteTest(unittest.TestCase):
     def test_watch_rebuilds_the_vault_changed_and_restarts_on_site_toml(self):
         watch = Background("site", "watch", self.site)
         try:
-            self.assertRegex(watch.line(), r"^\d\d:\d\d:\d\d alpha: built 2 pages: .*alpha\.html")
+            self.assertRegex(watch.line(), r"^\d\d:\d\d:\d\d alpha: built 2 pages: .*alpha/index\.html")
             self.assertIn("beta: built 2 pages", watch.line())
             write(os.path.join(self.tmp.name, "b", "C.md"), "Page C.\n")
             self.assertIn("beta: built 3 pages", watch.line())
@@ -3154,8 +3161,8 @@ class SiteTest(unittest.TestCase):
             self.assertIn("site.toml changed, restarting", watch.line())
             self.assertIn("alpha: built 2 pages", watch.line())
             self.assertIn("gamma: built 2 pages", watch.line())
-            self.assertIn('href="gamma"', read(os.path.join(self.pages, "index.html")))
-            self.assertFalse(os.path.exists(os.path.join(self.pages, "beta.html")))
+            self.assertIn('href="gamma/"', read(os.path.join(self.pages, "index.html")))
+            self.assertFalse(os.path.exists(os.path.join(self.pages, "beta")))
         finally:
             watch.stop()
 

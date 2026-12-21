@@ -1,6 +1,8 @@
-"""Site of several vaults: `site.toml` lists them, each built into `<out>/<name>.html`, the index into
-`<out>/index.html`, for a web server to serve at `/<name>` and `/`."""
+"""Site of several vaults: `site.toml` lists them, each built into `<out>/<name>/index.html` with the files
+it references in `<out>/<name>/files/`, the index into `<out>/index.html`, for a web server to serve at
+`/<name>/` and `/`; `<out>/<name>.html` sends pages of the layout before to `/<name>/`."""
 
+import contextlib
 import html
 import os
 import re
@@ -9,7 +11,8 @@ import time
 import tomllib
 from dataclasses import dataclass, field
 
-from .build import Builder, UsageError, is_built_html, read_asset, write_atomic
+from .attachments import Attachments, folder_name
+from .build import GENERATOR, Builder, UsageError, is_built_html, read_asset, write_atomic
 from .config import ConfigError
 from .watch import Watcher, Watchers, try_restart
 
@@ -17,10 +20,23 @@ FILE = "site.toml"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 RESERVED = {"index"}  # index.html is the list of vaults
 KEYS = {"title", "out", "build", "vaults"}
-INDEX_ENTRY = re.compile(
-    rf'^<li><a href="({NAME.pattern})">\1</a> <time data-page="\1\.html">not built yet</time></li>$',
+INDEX_ENTRY = re.compile(  # of this layout and the one before, a page per vault
+    rf'^<li><a href="({NAME.pattern})/?">\1</a> <time data-page="\1(?:\.html|/)">not built yet</time></li>$',
     re.MULTILINE,
 )
+PAGE = "index.html"
+MOVED = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+{generator}
+<title>{name}</title>
+<meta http-equiv="refresh" content="0; url={name}/">
+<script>location.replace("{name}/" + location.search + location.hash)</script>
+</head>
+<body><p>Moved to <a href="{name}/">{name}/</a>.</p></body>
+</html>
+"""
 
 
 @dataclass(eq=False)  # by identity, a key of builds
@@ -84,6 +100,13 @@ class Site:
         return os.path.normpath(os.path.join(root, os.path.expanduser(path)))
 
     def output(self, name):
+        """Page of vault name, the index of vaults for index."""
+        if name == "index":
+            return os.path.join(self.out, PAGE)
+        return os.path.join(self.out, name, PAGE)
+
+    def moved(self, name):
+        """Page of the layout before, now sending readers to the folder of the vault."""
         return os.path.join(self.out, f"{name}.html")
 
     def present(self):
@@ -100,16 +123,26 @@ class Site:
         res = {}
         for vault in self.present():
             try:
-                res[vault] = self.make_build(vault.name, vault.path, self.output(vault.name), vault.options)
+                res[vault] = self.make_build(vault.name, vault.path, self.output(vault.name), self.options(vault))
             except ConfigError as e:
                 raise ConfigError(f"{self.file}: {e}") from None
         return res
 
+    @staticmethod
+    def options(vault):
+        """Build options of a vault: attachments copied beside its page unless it says otherwise, a relative `up`
+        from the site's root, as the page is a folder down."""
+        options = {"attachments": "copy", **vault.options}
+        up = options.get("up")
+        if isinstance(up, str) and up and not re.match(r"^(?:[a-z][a-z0-9+.-]*:|/|#|\?)", up, re.IGNORECASE):
+            options["up"] = "../" + up.removeprefix("./")
+        return options
+
     def index(self):
         """HTML of the list of vaults; build times come from Last-Modified of each page, so they stay current."""
         items = "".join(
-            f'<li><a href="{html.escape(v.name)}">{html.escape(v.name)}</a> '
-            f'<time data-page="{html.escape(v.name)}.html">not built yet</time></li>\n'
+            f'<li><a href="{html.escape(v.name)}/">{html.escape(v.name)}</a> '
+            f'<time data-page="{html.escape(v.name)}/">not built yet</time></li>\n'
             for v in self.vaults
         )
         return Builder.render(
@@ -131,18 +164,43 @@ class Site:
             previous = ""
         names = {vault.name.casefold(): vault.name for vault in self.vaults}
         for name in set(INDEX_ENTRY.findall(previous)) - set(names.values()) - RESERVED:
-            file = self.output(name)
-            if self.retired(file, names.get(name.casefold())):
-                os.unlink(file)
+            current = names.get(name.casefold())
+            for file in (self.output(name), self.moved(name)):
+                if self.retired(file, current and (self.output(current), self.moved(current))):
+                    os.unlink(file)
+            if not current:
+                self.retire_files(name)
+        for vault in self.vaults:
+            self.write_moved(vault.name)
         write_atomic(index, self.index())
 
+    def retire_files(self, name):
+        """Copies the build of a removed vault made, and its folder when nothing else is left in it."""
+        folder = os.path.join(self.out, name)
+        if os.path.islink(folder) or not os.path.isdir(folder):
+            return
+        Attachments(folder, folder, folder_name(PAGE)).retire()
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)
+
+    def write_moved(self, name):
+        """Page of the layout before sending to the vault's folder, in place of the vault page it was."""
+        file = self.moved(name)
+        if os.path.islink(file) or not os.path.isfile(file) or not is_built_html(file):
+            return  # no page of the layout before, or not one uwiki built
+        text = MOVED.format(generator=GENERATOR, name=html.escape(name))
+        with open(file, encoding="utf-8", errors="replace") as f:
+            if f.read() != text:
+                write_atomic(file, text)
+
     def retired(self, file, current):
-        """Whether file is a page uwiki built, and not that of current vault, its name in another case."""
+        """Whether file is a page uwiki built, and not one of current vault's, its name in another case."""
         try:
             if os.path.islink(file) or not os.path.isfile(file):
                 return False
-            if current and os.path.exists(self.output(current)) and os.path.samefile(file, self.output(current)):
-                return False
+            for kept in current or ():
+                if os.path.exists(kept) and os.path.samefile(file, kept):
+                    return False
             return is_built_html(file)
         except FileNotFoundError:
             return False

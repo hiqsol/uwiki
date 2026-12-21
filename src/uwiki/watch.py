@@ -109,7 +109,11 @@ class Watcher:
             self.root = (self.build.selection or self.build.scan()).root
         scanner = Scanner(self.root, self.build.filter)
         scanner.scan(links=False)
-        vault = stats(f for f in scanner.file_paths() if f not in self.outputs)
+        copies = getattr(self.build, "copies_folder", lambda: None)()
+        copies = copies and os.path.join(copies, "")
+        vault = stats(
+            f for f in scanner.file_paths() if f not in self.outputs and not (copies and f.startswith(copies))
+        )
         code = stats(code_files())
         folders = [*scanner.folders, *map(os.path.dirname, code), *Config.folders(self.root)]
         self.folders = {os.path.realpath(f) for f in folders}

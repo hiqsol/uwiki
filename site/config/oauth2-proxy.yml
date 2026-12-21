@@ -12,11 +12,7 @@ providers:
         default: [auto]
 upstreamConfig:
   upstreams:
-    # /<vault> and /<vault>.html serve pages/<vault>.html
-    - id: vault
-      path: ^/([^/.][^/]*?)(\.html)?$
-      rewriteTarget: /$1.html
-      uri: file:///pages/
+    # /<vault> redirects to /<vault>/, serving pages/<vault>/index.html and its files in pages/<vault>/files/
     - id: pages
       path: /
       uri: file:///pages/

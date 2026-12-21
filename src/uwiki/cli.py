@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import __version__
 from . import serve as served
+from .attachments import MODES, FileOptions, parse_size
 from .build import Build, BuildOptions, UsageError
 from .check import Checker, CheckOptions
 from .config import Config, ConfigError
@@ -134,7 +135,7 @@ def site_argv(p, name, options):
             res += [] if value else [f"--no-{key.replace('_', '-')}"]
         elif isinstance(action, argparse._AppendAction) and isinstance(value, (str, list)):
             res += [f"{flag}={v}" for v in ([value] if isinstance(value, str) else value)]
-        elif type(action) is argparse._StoreAction and isinstance(value, str):
+        elif type(action) is argparse._StoreAction and isinstance(value, (str, int)) and not isinstance(value, bool):
             res.append(f"{flag}={value}")
         else:
             raise ConfigError(f"vault {name}: {key} is no option of build, or not of this type")
@@ -221,8 +222,38 @@ def lsp(args):
 
 def build_options(args):
     return BuildOptions(
-        backlinks=not args.no_backlinks, front_matter=not args.no_front_matter, up=args.up or "", live=args.live
+        backlinks=not args.no_backlinks,
+        front_matter=not args.no_front_matter,
+        up=args.up or "",
+        live=args.live,
+        files=file_options(args),
     )
+
+
+def file_options(args):
+    """Where attachments go, UsageError for a mode or size that is none."""
+    if args.attachments not in MODES:
+        raise UsageError(f"--attachments {args.attachments}: one of {', '.join(MODES)}")
+    try:
+        embed_max = None if args.embed_max is None else parse_size(args.embed_max)
+        download_max = parse_size(args.download_max)
+    except (TypeError, ValueError) as e:
+        raise UsageError(str(e)) from None
+    return FileOptions(
+        mode=args.attachments,
+        embed_max=embed_max,
+        files_url=args.files_url or "",
+        strip_metadata=args.strip_metadata,
+        download=args.download,
+        download_max=download_max,
+    )
+
+
+def check_size(value):
+    try:
+        return parse_size(value) if value else 0
+    except (TypeError, ValueError) as e:
+        raise UsageError(f"--max-file-size: {e}") from None
 
 
 def check(args):
@@ -243,6 +274,8 @@ def check(args):
         stale_days=args.stale_days,
         stale_date=tuple(args.stale_date),
         stale_until=args.stale_until,
+        unused_files=args.unused_files,
+        max_file_size=check_size(args.max_file_size),
     )
     checker = Checker(args.paths, args.include, args.exclude, options)
     code = report(checker.check())
@@ -366,6 +399,34 @@ def add_build_options(p, output="current"):
         action="store_true",
         help="the page reloads when its file is rebuilt, as watch does on a web server; serve reloads anyway",
     )
+    p.add_argument(
+        "--attachments",
+        default="link",
+        metavar="MODE",
+        help="where referenced files go: link (default) to them in the vault; copy into files/ beside index.html, "
+        "else <name>_files/; embed images into the HTML, up to --embed-max",
+    )
+    p.add_argument(
+        "--embed-max",
+        metavar="SIZE",
+        help="embed images up to this size into the HTML, as 256k; default: 1M with --attachments embed, else 0",
+    )
+    p.add_argument(
+        "--files-url",
+        metavar="URL",
+        help="link copies at this URL, as a CDN serves them, named by content hash; copies as --attachments copy",
+    )
+    p.add_argument(
+        "--strip-metadata",
+        action="store_true",
+        help="copied and embedded JPEG and PNG without EXIF, XMP and text, keeping the orientation",
+    )
+    p.add_argument(
+        "--download",
+        action="store_true",
+        help="download remote images into a cache and take them as attachments",
+    )
+    p.add_argument("--download-max", default="20M", metavar="SIZE", help="largest file to download, default: 20M")
     add_filter(p)
 
 
@@ -373,7 +434,10 @@ def add_watch_options(p):
     p.add_argument("-q", "--quiet", action="store_true", help="print errors only")
 
 
-BUILD_USAGE = f"[--title TITLE] [--html] [--md] [-o OUTPUT] [--no-backlinks] [--no-front-matter] [--up URL] [--live] {FILTER_USAGE}"
+BUILD_USAGE = (
+    "[--title TITLE] [--html] [--md] [-o OUTPUT] [--no-backlinks] [--no-front-matter] [--up URL] [--live] "
+    f"[--attachments MODE] [--embed-max SIZE] [--files-url URL] [--strip-metadata] [--download] {FILTER_USAGE}"
+)
 
 
 def command(commands, name, help, usage):
@@ -428,7 +492,7 @@ def parser():
         "check",
         "check unresolved links and headings, missing images, frontmatter syntax and list numbering",
         f"[--no-folder-links] [--orphans] [--unlisted] [--mentions] [--max-lines N] [--acyclic KEY] "
-        f"[--stale-days N --stale-date KEY] [--stale-until KEY] {FILTER_USAGE}",
+        f"[--stale-days N --stale-date KEY] [--stale-until KEY] [--unused-files] [--max-file-size SIZE] {FILTER_USAGE}",
     )
     add_paths(p, "folders or files to check")
     p.add_argument("--no-folder-links", action="store_true", help="report links to folders, not files")
@@ -510,6 +574,12 @@ def parser():
         default="",
         metavar="KEY",
         help="warn about pages whose date in this front matter key has come, exit code stays as is",
+    )
+    p.add_argument("--unused-files", action="store_true", help="report attachments no page references")
+    p.add_argument(
+        "--max-file-size",
+        metavar="SIZE",
+        help="warn about referenced files over this size, as 5M, exit code stays as is",
     )
     add_filter(p)
     p.set_defaults(func=check)

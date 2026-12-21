@@ -36,8 +36,7 @@ class Handler(SimpleHTTPRequestHandler):
     def translate_path(self, path):
         path = urlsplit(path).path
         if path.startswith(FILES):
-            file = os.path.join(self.state.root, unquote(path[len(FILES) :]))
-            return file if os.path.abspath(file) in self.state.attachments() else ""
+            return self.state.attachment(unquote(path[len(FILES) :])) or ""
         return super().translate_path(path)
 
     def end_headers(self):
@@ -69,7 +68,6 @@ class Server:
         self.page = build.outputs["html"]
         self.outdir = os.path.dirname(os.path.abspath(self.page))
         self.root = None
-        self._attachments = None, set()  # selection: attachment files of its vault
         self.open = open
         self.out = out or sys.stdout
         self.watcher = Watcher(build, quiet=quiet, out=self.out, options=options)
@@ -79,14 +77,10 @@ class Server:
         host, self.port = self.httpd.server_address[:2]
         self.url = f"http://{host}:{self.port}/" + quote(os.path.basename(self.page))
 
-    def attachments(self):
-        """Attachment files of the last scan, collected once per build."""
-        selection = self.build.selection
-        if selection is None:
-            return set()
-        if self._attachments[0] is not selection:
-            self._attachments = selection, {os.path.abspath(f) for f in selection.scanner.file_paths(pages=False)}
-        return self._attachments[1]
+    def attachment(self, rel):
+        """File served at rel under FILES: one the last build references, None for others."""
+        files = self.build.files
+        return files.served(rel) if files is not None else None
 
     def run(self):
         signal.signal(signal.SIGTERM, interrupt)

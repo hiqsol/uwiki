@@ -6,12 +6,13 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
 from . import __version__
+from .attachments import Attachments, FileOptions, FilesError, Remote, folder_name
 from .check import Checker, CheckOptions
 from .config import Config, dumps
 from .convert import Converter
@@ -90,6 +91,7 @@ class BuildOptions:
     live_reload: bool = False  # served only: page reloads after a rebuild, as the server tells
     attachment_base: str = ""  # served only: URL attachments are served at
     source_lines: bool = False  # served only: blocks carry the source line they start at, for editing
+    files: FileOptions = field(default_factory=FileOptions)  # where attachments go
 
 
 class Builder:
@@ -100,13 +102,17 @@ class Builder:
 
     SEP = " › "
 
-    def __init__(self, selection, outdir=".", options=None, build_id="", issues=None, settings=None):
+    def __init__(self, selection, outdir=".", options=None, build_id="", issues=None, settings=None, files=None):
         self.selection = selection
         self.settings = settings or {}  # build options as config and command line give them, help shows them
         self.scanner = selection.scanner
         self.outdir = outdir
         self.options = options or BuildOptions()
         self.attachment_base = self.options.attachment_base
+        # attachments the pages reference and where they point at each
+        self.files = files or Attachments(
+            self.scanner.path, outdir, options=self.options.files, base=self.attachment_base
+        )
         self.build_id = build_id
         self.problems = {}
         self.issues = issues or {}  # real path of page file: [(line, message, warning)] check reports
@@ -310,11 +316,19 @@ class Builder:
                 "config": self.html_config(),
                 "content": content,
                 "data": self.data(nodes),
+                "assets": self.html_assets(),
                 "icon": icon(),
                 "style": read_asset("uwiki.css"),
                 "script": read_asset("uwiki.js") + self.reload_script(),
             },
         )
+
+    def html_assets(self):
+        """Data URIs of images in the HTML, each once however many embeds show it, the page fills them in."""
+        if not self.files.assets:
+            return ""
+        data = json.dumps(self.files.assets, separators=(",", ":")).replace("<", "\\u003c")
+        return f'<script type="application/json" id="assets">{data}</script>'
 
     def html_node(self, node, body):
         """Page as converted, what check reports on it in its header, the page builds backlinks and
@@ -401,6 +415,8 @@ class Build:
         self.selection = None
         self.warnings = []
         self.build_id = ""
+        self.files = None  # attachments of the last build
+        self.remote = None
 
     @classmethod
     def targets(cls, paths, output, title, html, md):
@@ -417,6 +433,8 @@ class Build:
         if not folder:
             base = output[: len(output) - len(ext)]
             title = title or Path(base).name
+            if title.lower() == "index" and Path(os.path.abspath(base)).parent.name:
+                title = Path(os.path.abspath(base)).parent.name  # out/notes/index.html is notes
         if not title:
             raise UsageError("--title is required with an -o folder, unless one folder is built")
         if folder:
@@ -435,6 +453,14 @@ class Build:
         except ValueError as e:
             raise UsageError(str(e)) from e
         scanner = self.selection.scanner
+        copies = self.copies_folder()
+        if copies:  # copies of attachments are no attachments of the vault
+            inside = lambda path: path.startswith(copies + os.sep)
+            scanner.attachments = {
+                name: kept
+                for name, paths in scanner.attachments.items()
+                if (kept := [p for p in paths if not inside(p)])
+            }
         self.title = self.given_title or self.selection.index_title() or self.name
         scanner.root.default_title = self.title
         self.warnings = [os.path.join(self.selection.shown_root, w) for w in scanner.warnings]
@@ -464,7 +490,16 @@ class Build:
         }
 
     def validate_outputs(self):
-        """Refuses outputs sharing a file or replacing one not built by uwiki, a source page included."""
+        """Refuses outputs sharing a file or replacing one not built by uwiki, a source page included,
+        and copying attachments into a folder uwiki did not make."""
+        options = self.options.files
+        if options.copy and not self.options.attachment_base:
+            file = self.outputs.get("html") or next(iter(self.outputs.values()))
+            outdir = os.path.dirname(os.path.abspath(file))
+            try:
+                Attachments(outdir, outdir, folder_name(file), options).validate()
+            except FilesError as e:
+                raise UsageError(str(e)) from e
         targets = set()
         for kind, file in self.outputs.items():
             path = os.path.realpath(file)
@@ -483,12 +518,38 @@ class Build:
         outdir = os.path.dirname(os.path.abspath(next(iter(self.outputs.values()))))
         build_id = str(time.time_ns())
         issues = self.check(selection) if "html" in self.outputs else {}
-        builder = Builder(selection, outdir, self.options, build_id, issues, self.settings(selection))
+        files = self.attachments(selection, outdir)
+        builder = Builder(selection, outdir, self.options, build_id, issues, self.settings(selection), files)
         texts = {kind: builder.html(self.title) if kind == "html" else builder.md() for kind in self.outputs}
         if builder.problems:
             return list(builder.problems)
         self.validate_outputs()  # again: a file may have taken an output's place while rendering
+        try:
+            files.write()  # before the pages pointing at the copies
+        except FilesError as e:
+            raise UsageError(str(e)) from e
         for kind, file in self.outputs.items():
             write_atomic(file, texts[kind])
         self.build_id = build_id
+        self.files = files
+        self.warnings += files.warnings
         return []
+
+    def copies_folder(self):
+        """Absolute path of the folder attachments are copied into, None when they are not copied."""
+        if not self.options.files.copy or self.options.attachment_base:
+            return None
+        file = self.outputs.get("html") or next(iter(self.outputs.values()))
+        return os.path.join(os.path.dirname(os.path.abspath(file)), folder_name(file))
+
+    def attachments(self, selection, outdir):
+        """Attachments of a build into outdir, copies beside the HTML, or the markdown if no HTML."""
+        options = self.options.files
+        remote = Remote(max_size=options.download_max) if options.download else None
+        if remote is not None and self.remote is not None:
+            remote.memo = self.remote.memo  # a watch asks each URL once per run
+        self.remote = remote
+        file = self.outputs.get("html") or next(iter(self.outputs.values()))
+        return Attachments(
+            selection.scanner.path, outdir, folder_name(file), options, self.options.attachment_base, remote
+        )

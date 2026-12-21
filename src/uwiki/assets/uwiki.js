@@ -33,6 +33,22 @@
   var markAt = -1;
 
 
+  // images embedded in the HTML are kept once each by id, embeds name theirs in data-asset
+  function fillAssets() {
+    var el = document.getElementById("assets");
+    if (!el) return;
+    var assets;
+    try {
+      assets = JSON.parse(el.textContent);
+    } catch (e) {
+      return;
+    }
+    document.querySelectorAll("img[data-asset]").forEach(function (img) {
+      var src = assets[img.getAttribute("data-asset")];
+      if (src) img.setAttribute("src", src);
+    });
+  }
+
   function readData() {
     var el = document.getElementById("data");
     try {
@@ -2307,6 +2323,7 @@
   }
 
   // after all declarations above, constants among them
+  fillAssets();
   bindResize();
   bindZoom();
   bindHelp();

@@ -905,6 +905,35 @@ main.content {
     height: auto;
     border-radius: 4px;
 }
+/* #gh-light-mode-only and #gh-dark-mode-only images show in their color scheme only, as on GitHub */
+.content img.light-only {
+    display: none;
+}
+@media (prefers-color-scheme: light) {
+    .content img.light-only {
+        display: inline;
+    }
+    .content img.dark-only {
+        display: none;
+    }
+}
+.content video {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 4px;
+}
+.content audio {
+    display: block;
+    max-width: 100%;
+}
+.content iframe.pdf {
+    display: block;
+    width: 100%;
+    height: 80vh;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+}
 
 .content blockquote {
     padding: 0 1em;
