@@ -3285,6 +3285,17 @@ class AttachmentsTest(unittest.TestCase):
         self.assertIn(f'<img src="{svg}" width="10">', html)  # raw HTML
         self.assertIn("<code>![code](img/red.png)</code>", html)
 
+    def test_heading_anchor_does_not_hang_on_its_image(self):
+        write(
+            os.path.join(self.vault, "index.md"),
+            "# Wiki\n\n## Logo ![x](img/red.png) here\n\n## Wiki ![[red.png]] too\n\n"
+            "See [[#Logo ![x](img/red.png) here]].\n",
+        )
+        html = self.build("--attachments", "copy")
+        self.assertIn('<h2 id="root--logo-x-img-red-png-here">Logo <img src="files/img/red.png"', html)
+        self.assertIn('<h2 id="root--wiki-red-png-too">', html)
+        self.assertIn('href="#root--logo-x-img-red-png-here"', html)
+
     def test_media_embeds(self):
         html = self.build("--attachments", "copy")
         self.assertIn('<a href="files/docs/manual.pdf#page=2">manual</a>', html)

@@ -21,7 +21,9 @@ class Converter:
     CALLOUT = re.compile(r"^>\s*\[!([\w-]+)\]([+-]?)[ \t]*(.*?)\s*$")
     WIKILINK = re.compile(r"(!?)\[\[(.+?)\]\]")
     MD_LINK = re.compile(r"""(`+).*?\1|(?<!!)\[([^\]]*)\]\(([^)\s]+)(?:[ \t]+(?:"[^"]*"|'[^']*'))?\)""")
-    MD_IMAGE = re.compile(r"""(`+).*?\1|!\[([^\]]*)\]\(<?([^)\s<>]+)>?(?:[ \t]+(?:"([^"]*)"|'([^']*)'))?\)""")
+    MD_IMAGE = re.compile(
+        r"""(`+).*?\1|\[\[.+?\]\]|!\[([^\]]*)\]\(<?([^)\s<>]+)>?(?:[ \t]+(?:"([^"]*)"|'([^']*)'))?\)"""
+    )
     HTML_SRC = re.compile(
         r"""(<(img|video|audio|source|track|iframe|embed)\b[^>]*?\s)(src|poster)(\s*=\s*)(["'])([^"'<>]*)\5""",
         re.IGNORECASE,
@@ -57,6 +59,7 @@ class Converter:
         self.item_lines = {}  # line number: (number path, sections whose first list it is in)
         self.problems = {}  # line number: [(message, warning)] check reports, marked in HTML at their line
         self.lines = []  # source line of every line process gave last, None for lines not of the page
+        self.plain_media = False  # media embeds left as written
 
     def read(self):
         node = self.page.source
@@ -332,10 +335,15 @@ class Converter:
 
     def heading(self, level, text):
         level = min(level - self.shift + self.page.depth + 1, 6)
+        written = text
         text = self.links(text)
         if self.embedded:
             return f"{'#' * level} {self.with_refs(text)}\n"
-        id = self.heading_id(text)
+        self.plain_media = True  # the anchor of a heading with an image does not hang on its file's path or size
+        try:
+            id = self.heading_id(self.links(written) if text != written else text)
+        finally:
+            self.plain_media = False
         text = self.with_refs(text)
         if self.mode == "md":
             return f'<a id="{id}"></a>\n\n{"#" * level} {text}\n'
@@ -365,8 +373,8 @@ class Converter:
 
     def markdown_image(self, match):
         """Image of a vault file or a downloaded remote one as the media it is, others as written."""
-        if match[1]:
-            return match[0]
+        if match[1] or self.plain_media or match[0].startswith("[["):
+            return match[0]  # code, or a wiki link: ![x](a.png) in it is part of its name
         href = match[3]
         path = self.file_ref(href, self.line_of(match), image=True) or self.remote_file(href)
         if path is None:
@@ -376,6 +384,8 @@ class Converter:
 
     def html_src(self, match):
         """`src` of raw HTML media pointing at a vault file as an embed of it does."""
+        if self.plain_media:
+            return match[0]
         value = match[6]
         image = match[2].lower() == "img" and match[3].lower() == "src"
         path = self.file_ref(value, self.line_of(match), image=image)
@@ -460,8 +470,8 @@ class Converter:
         return ref
 
     def markdown_link(self, match):
-        if match[1]:
-            return match[0]
+        if match[1] or match[0].startswith("[[") or match.start() and match.string[match.start() - 1] == "[":
+            return match[0]  # code, or inside a wiki link: [[#Logo ![x](a.png)]]
         href = self.local_href(match[3], self.line_of(match))
         if href is None:
             href = self.file_href(match[3], self.line_of(match))
@@ -566,6 +576,8 @@ class Converter:
         return self.WIKILINK.sub(self.wikilink, text)
 
     def wikilink(self, match):
+        if match[1] and self.plain_media and self.attachment(match[2]):
+            return match[0]
         if match[1] and self.attachment(match[2]):
             return self.embed_file(match[2])
         return self.link(match[2])
