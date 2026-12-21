@@ -2,7 +2,10 @@
 
 import os
 import posixpath
+import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 from urllib.parse import quote, unquote
 
 from .config import Config
@@ -29,7 +32,7 @@ class Move:
             raise MoveError(f"no such file or folder: {source}")
         if os.path.isdir(target):
             target = os.path.join(target, os.path.basename(source))
-        if os.path.exists(target):
+        if os.path.lexists(target):
             raise MoveError(f"already exists: {target}")
         if source.endswith(".md") != target.endswith(".md") and not os.path.isdir(source):
             raise MoveError("a page keeps its .md extension, an attachment gets none")
@@ -58,7 +61,7 @@ class Move:
             ]
             for alias, entries in self.old.aliases.items()
         }
-        self.changes = {}  # new relative path: (old text, new text)
+        self.changes = {}  # new relative path: (old relative path, old text, new text)
 
     @staticmethod
     def vault_root(source, target):
@@ -88,12 +91,12 @@ class Move:
         for file, node in self.old.pages().items():
             try:
                 text, front, body, _ = read_parts(file)
-            except (OSError, UnicodeDecodeError):
-                continue
+            except (OSError, UnicodeDecodeError) as e:
+                raise MoveError(f"cannot read {self.rel(file)}: {e}") from e
             rel = self.rel(file)
             new = front + Rewriter(self, node, rel, self.moved(rel)).process(body)
             if new != text:
-                self.changes[self.moved(rel)] = text, new
+                self.changes[self.moved(rel)] = rel, text, new
         return self.changes
 
     # what links lead to after the move
@@ -201,7 +204,7 @@ class Move:
     def diff(self, shown):
         """The move and every changed line, - before and + after, as `path:line: text`."""
         lines = [f"mv {shown(self.source)} {shown(self.target)}"]
-        for rel, (old, new) in sorted(self.changes.items()):
+        for rel, (_, old, new) in sorted(self.changes.items()):
             path = shown(self.full(rel))
             for n, (a, b) in enumerate(zip(old.splitlines(), new.splitlines(), strict=False), 1):
                 if a != b:
@@ -209,35 +212,81 @@ class Move:
         return lines
 
     def run(self):
-        """Moves with git mv in a git work tree, plain rename otherwise, then writes rewritten pages."""
-        os.makedirs(os.path.dirname(self.target), exist_ok=True)
-        if self.in_git():
-            subprocess.run(
-                ["git", "mv", "-k", self.source, self.target], cwd=self.root, capture_output=True, check=False
-            )
-        if os.path.isdir(self.source):
-            for folder, _, files in os.walk(self.source, topdown=False):
-                for name in files:
-                    rel = self.rel(os.path.join(folder, name))
-                    os.renames(self.full(rel), self.full(self.moved(rel)))
-        elif os.path.exists(self.source):
-            os.renames(self.source, self.target)
-        for rel, (_, new) in self.changes.items():
-            with open(self.full(rel), "w", encoding="utf-8") as f:
-                f.write(new)
+        """Stages every rewrite beside its source, then moves and applies the rewrites; undoes them on failure,
+        the staged copies left beside the pages if that fails too."""
+        tracked = self.tracked()
+        staged = []
+        applied = []
+        moved = False
+        clean = True
+        source = Path(os.path.realpath(os.path.dirname(self.source))) / Path(self.source).name
+        target = Path(os.path.realpath(os.path.dirname(self.target))) / Path(self.target).name
 
-    def in_git(self):
+        def relocated(path):
+            return target / path.relative_to(source) if path.is_relative_to(source) else path
+
         try:
-            res = subprocess.run(
-                ["git", "rev-parse", "--is-inside-work-tree"],
-                cwd=self.root,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        except OSError:
+            for before, old, new in self.changes.values():
+                file = Path(os.path.realpath(self.full(before)))
+                original = file.read_bytes()
+                text = original.decode("utf-8")
+                if text.replace("\r\n", "\n").replace("\r", "\n") != old:
+                    raise MoveError(f"page changed while planning the move: {before}")
+                if b"\r\n" in original and b"\n" not in original.replace(b"\r\n", b""):
+                    new = new.replace("\n", "\r\n")
+                folder = Path(tempfile.mkdtemp(prefix=".uwiki-move-", dir=file.parent))
+                staged.append((file, folder, original))
+                (folder / "new").write_bytes(new.encode("utf-8"))
+                (folder / "old").write_bytes(original)
+                for name in ("new", "old"):
+                    shutil.copymode(file, folder / name)
+            os.makedirs(os.path.dirname(self.target), exist_ok=True)
+            if os.path.lexists(self.target):
+                raise MoveError(f"already exists: {self.target}")
+            self.rename(self.source, self.target, tracked)
+            moved = True
+            for file, folder, original in staged:
+                after, stage = relocated(file), relocated(folder)
+                if after.read_bytes() != original:
+                    raise MoveError(f"page changed while applying the move: {self.rel(after)}")
+                os.replace(stage / "new", after)
+                applied.append((after, stage))
+        except (OSError, ValueError, KeyboardInterrupt) as e:
+            try:
+                for file, folder in reversed(applied):
+                    os.replace(folder / "old", file)
+                if moved:
+                    self.rename(self.target, self.source, tracked)
+                    moved = False
+            except (OSError, MoveError) as rollback:
+                clean = False
+                raise MoveError(f"move failed: {e}; rollback failed: {rollback}") from e
+            if isinstance(e, (MoveError, KeyboardInterrupt)):
+                raise
+            raise MoveError(str(e)) from e
+        finally:
+            if clean:
+                for _, folder, _ in staged:
+                    shutil.rmtree(relocated(folder) if moved else folder, ignore_errors=True)
+
+    def rename(self, source, target, tracked):
+        if tracked:
+            self.git("mv", "--", source, target)
+        else:
+            os.rename(source, target)
+
+    def tracked(self):
+        """Whether git tracks the source: outside a work tree ls-files fails."""
+        try:
+            return bool(self.git("--literal-pathspecs", "ls-files", "-z", "--", self.src))
+        except (OSError, MoveError):
             return False
-        return res.stdout.strip() == "true"
+
+    def git(self, *args):
+        res = subprocess.run(["git", *args], cwd=self.root, capture_output=True, check=False)
+        if res.returncode:
+            raise MoveError(res.stderr.decode(errors="replace").strip() or f"git {args[0]} failed")
+        return res.stdout
 
 
 class Rewriter(Converter):

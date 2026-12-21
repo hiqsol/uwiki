@@ -15,11 +15,12 @@ from .convert import Converter
 from .vault import FRONT_MATTER
 
 WIDTH = 70
-TOKEN = re.compile(r"(?:\[\[[^\]]*\]\]|`[^`]*`|[^\s`\[]+|\[)+")
+TOKEN = re.compile(r"(?:\[\[[^\]]*\]\]|(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)|[^\s`\[]+|\[|`+)+")
 ITEM = re.compile(r"^([ \t]*)((?:[-*+]|\d+[.)]|>) +)?")  # indent and list marker, nested by tabs or spaces
 LETTERED = re.compile(r"^(\t*)([a-z]\) +)")  # by tabs only: rewrapping may start a line with `a)`
 BLOCK = re.compile(r"^\s*(?:[-*+>#|]|\d+[.)])(?:\s|$)")
 SENTENCE_END = re.compile(r'[.:!?][)"\'*_]*$')
+HARD_BREAK = re.compile(r" {2,}$|(?<!\\)(?:\\\\)*\\$")
 
 
 def columns(s):
@@ -83,6 +84,8 @@ def rewrap(text, width=WIDTH):
         group = [line]
         j = i + 1
         while j < len(src) and not code[j] and is_plain(src[j]) and not item(src[j]).group(2):
+            if HARD_BREAK.search(group[-1]):
+                break
             nl = src[j]
             if (
                 cont
@@ -101,9 +104,13 @@ def rewrap(text, width=WIDTH):
             j += 1
         wrapped = group
         if any(columns(g) > width for g in group):
-            words = TOKEN.findall(" ".join([line[m.end() :]] + [g.strip() for g in group[1:]]))
+            parts = [line[m.end() :], *group[1:]]
+            # trailing spaces of a hard break are lost between words, a backslash stays on the last
+            spaces = parts[-1][len(parts[-1].rstrip(" ")) :] if HARD_BREAK.search(parts[-1]) else ""
+            words = [token[0] for token in TOKEN.finditer(" ".join(parts))]
             hang = cont or (group[1][: len(group[1]) - len(group[1].lstrip())] if len(group) > 1 else "")
             wrapped = wrap(head, hang, words, width)
+            wrapped[-1] += spaces
         if wrapped != group:
             long += [i + 1 + k for k, g in enumerate(group) if columns(g) > width]
         out.extend(wrapped)

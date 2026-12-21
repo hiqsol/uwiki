@@ -475,6 +475,34 @@ class CliTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(sorted(os.listdir(self.out)), ["vault.html", "vault.md"])
 
+    def test_build_refuses_existing_source_as_output(self):
+        source = os.path.join(self.out, "Page.md")
+        original = "# Page\n\nOriginal text.\n"
+        write(source, original)
+        for paths in ([source], [self.out]):
+            res = run("build", *paths, "-o", source)
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("would overwrite", res.stderr)
+            self.assertEqual(read(source), original)
+
+    def test_build_refuses_html_destination_pointing_to_another_file(self):
+        source = os.path.join(self.out, "Page.md")
+        dest = os.path.join(self.out, "Wiki.html")
+        original = "Original text.\n"
+        write(source, original)
+        os.symlink(source, dest)
+        res = run("build", self.out, "-o", dest)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("would overwrite", res.stderr)
+        self.assertEqual(read(source), original)
+
+    def test_build_skips_previous_markdown_outputs(self):
+        write(os.path.join(self.out, "index.md"), "# Home\n\nUnique source text.\n")
+        for name in ("Wiki", "Wiki", "Other"):
+            res = run("build", ".", "-o", name, cwd=self.out)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(read(os.path.join(self.out, f"{name}.md")).count("Unique source text."), 1)
+
     def test_title_and_output_dir(self):
         res = run("build", VAULT + "/", "--title", "My Wiki", "-o", os.path.join(self.out, "sub") + "/")
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -2386,6 +2414,53 @@ class MoveTest(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertIn("keeps its .md extension", res.stderr)
 
+    def test_moves_empty_directories(self):
+        source = os.path.join(self.tmp.name, "vault", "EmptyTree")
+        os.makedirs(os.path.join(source, "nested"))
+        target = os.path.join(self.tmp.name, "vault", "RenamedTree")
+        res = self.run_in("mv", source, target)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(os.path.exists(source))
+        self.assertTrue(os.path.isdir(os.path.join(target, "nested")))
+
+    def test_failed_git_move_keeps_source_and_links(self):
+        vault = os.path.join(self.tmp.name, "vault")
+        for args in (("init", "-q"), ("add", ".")):
+            subprocess.run(["git", *args], cwd=vault, capture_output=True, check=True)
+        write(os.path.join(vault, ".git", "index.lock"), "")
+        index = os.path.join(vault, "index.md")
+        original = read(index)
+        res = run("mv", "MyPage.md", "Renamed.md", cwd=vault)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("index.lock", res.stderr)
+        self.assertEqual(read(index), original)
+        self.assertTrue(os.path.exists(os.path.join(vault, "MyPage.md")))
+        self.assertFalse(os.path.exists(os.path.join(vault, "Renamed.md")))
+        self.assertFalse(any(name.startswith(".uwiki-move-") for name in os.listdir(vault)))
+
+    def test_failed_rewrite_rolls_back_the_move(self):
+        root = os.path.join(self.tmp.name, "sample")
+        for name in ("index.md", "Other.md"):
+            write(os.path.join(root, name), "See [[Page]].\n")
+        write(os.path.join(root, "Page.md"), "Source.\n")
+        replace = os.replace
+        writes = []
+
+        def fail_second_rewrite(source, target):
+            if os.path.basename(source) == "new":
+                writes.append(target)
+                if len(writes) == 2:
+                    raise OSError("rewrite failed")
+            return replace(source, target)
+
+        with mock.patch("os.replace", side_effect=fail_second_rewrite):
+            res = run("mv", "Page.md", "Renamed.md", cwd=root)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("rewrite failed", res.stderr)
+        self.assertEqual(sorted(os.listdir(root)), ["Other.md", "Page.md", "index.md"])
+        for name in ("index.md", "Other.md"):
+            self.assertEqual(read(os.path.join(root, name)), "See [[Page]].\n")
+
 
 class Lsp:
     """Language server in a subprocess, its replies by id and diagnostics by file name."""
@@ -2670,6 +2745,27 @@ class WrapTest(unittest.TestCase):
         self.assertEqual(lines[1], self.TEXT.splitlines()[1])
         self.assertEqual(lines[-1], self.TEXT.splitlines()[-1])
         self.assertEqual(run("wrap", "--check", "-w", "40", self.file).returncode, 0)
+
+    def test_preserves_hard_breaks_when_wrapping(self):
+        from uwiki import render
+
+        for marker in ("  ", "\\"):
+            text = f"1. A long line with enough words to wrap before its hard break{marker}\n   continue here.\n"
+            write(self.file, text)
+            res = run("wrap", "-w", "35", self.file)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            wrapped = read(self.file)
+            self.assertGreater(wrapped.count("\n"), text.count("\n"))
+            self.assertIn(f"{marker}\n   continue here.", wrapped)
+            self.assertEqual(render.html(wrapped).count("<br"), 1)
+
+    def test_preserves_multi_backtick_spans_and_literal_backticks(self):
+        write(self.file, "Here are several words before ``inline code with a ` inside`` and a lone ` at the end.\n")
+        res = run("wrap", "-w", "35", self.file)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        wrapped = read(self.file)
+        self.assertIn("``inline code with a ` inside``", wrapped)
+        self.assertIn("` at the end.", wrapped.replace("\n", " "))
 
     def test_leaves_all_code_and_front_matter(self):
         long = "a line of words long enough to go beyond forty columns"
@@ -3001,6 +3097,16 @@ class SiteTest(unittest.TestCase):
         self.assertEqual(run("site", "build", cwd=self.site).returncode, 0)
         self.assertTrue(os.path.exists(os.path.join(self.pages, "alpha.html")))
 
+    def test_build_retires_removed_vaults(self):
+        self.assertEqual(run("site", "build", self.site).returncode, 0)
+        extra = os.path.join(self.pages, "manual.html")
+        write(extra, "<h1>Manual page</h1>\n")
+        self.toml('[vaults]\nalpha = "../a"\n')
+        res = run("site", "build", self.site)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn('href="beta"', read(os.path.join(self.pages, "index.html")))
+        self.assertEqual(sorted(os.listdir(self.pages)), ["alpha.html", "index.html", "manual.html"])
+
     def test_missing_folder_is_skipped_and_fails(self):
         self.toml('[vaults]\nalpha = "../a"\ngone = "../gone"\n')
         res = run("site", "build", self.site)
@@ -3044,11 +3150,12 @@ class SiteTest(unittest.TestCase):
             self.toml(text + "broken =\n")
             self.assertIn("site.toml: ", watch.line())
             self.assertIn("site.toml fails to load, watching goes on as before", watch.line())
-            self.toml(text + 'gamma = "../a"\n')
+            self.toml(text.split("\nbeta =")[0] + '\ngamma = "../a"\n')
             self.assertIn("site.toml changed, restarting", watch.line())
-            lines = [watch.line(), watch.line(), watch.line()]
-            self.assertIn("gamma: built 2 pages", lines[2])
+            self.assertIn("alpha: built 2 pages", watch.line())
+            self.assertIn("gamma: built 2 pages", watch.line())
             self.assertIn('href="gamma"', read(os.path.join(self.pages, "index.html")))
+            self.assertFalse(os.path.exists(os.path.join(self.pages, "beta.html")))
         finally:
             watch.stop()
 

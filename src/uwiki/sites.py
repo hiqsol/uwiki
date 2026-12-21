@@ -9,7 +9,7 @@ import time
 import tomllib
 from dataclasses import dataclass, field
 
-from .build import Builder, UsageError, read_asset, write_atomic
+from .build import Builder, UsageError, is_built_html, read_asset, write_atomic
 from .config import ConfigError
 from .watch import Watcher, Watchers, try_restart
 
@@ -17,6 +17,10 @@ FILE = "site.toml"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 RESERVED = {"index"}  # index.html is the list of vaults
 KEYS = {"title", "out", "build", "vaults"}
+INDEX_ENTRY = re.compile(
+    rf'^<li><a href="({NAME.pattern})">\1</a> <time data-page="\1\.html">not built yet</time></li>$',
+    re.MULTILINE,
+)
 
 
 @dataclass(eq=False)  # by identity, a key of builds
@@ -64,7 +68,7 @@ class Site:
                 raise ConfigError(f"{file}: {key} should be a string")
         res = []
         for name, value in vaults.items():
-            if not NAME.fullmatch(name) or name in RESERVED:
+            if not NAME.fullmatch(name) or name.lower() in RESERVED:
                 raise ConfigError(
                     f"{file}: bad vault name {name}: letters, digits, . _ - and not {', '.join(RESERVED)}"
                 )
@@ -117,13 +121,36 @@ class Site:
             },
         )
 
-    def write_index(self):
-        write_atomic(os.path.join(self.out, "index.html"), self.index())
+    def publish_index(self):
+        """Retire removed vault pages listed in the previous uwiki index, then replace it."""
+        index = self.output("index")
+        try:
+            with open(index, encoding="utf-8", errors="replace") as f:
+                previous = f.read()
+        except FileNotFoundError:
+            previous = ""
+        names = {vault.name.casefold(): vault.name for vault in self.vaults}
+        for name in set(INDEX_ENTRY.findall(previous)) - set(names.values()) - RESERVED:
+            file = self.output(name)
+            if self.retired(file, names.get(name.casefold())):
+                os.unlink(file)
+        write_atomic(index, self.index())
+
+    def retired(self, file, current):
+        """Whether file is a page uwiki built, and not that of current vault, its name in another case."""
+        try:
+            if os.path.islink(file) or not os.path.isfile(file):
+                return False
+            if current and os.path.exists(self.output(current)) and os.path.samefile(file, self.output(current)):
+                return False
+            return is_built_html(file)
+        except FileNotFoundError:
+            return False
 
     def build(self):
         """Builds every vault and the index; problems printed, warnings to stderr, exit code 1 if any."""
-        self.write_index()
         builds = self.builds()
+        self.publish_index()
         failed = len(builds) < len(self.vaults)  # a folder missing
         for vault, (build, _) in builds.items():
             problems = build.run()
@@ -137,11 +164,11 @@ class Site:
     def watch(self, quiet=False):
         """Writes the index, builds every vault, then each again on its change; restarts on change of
         site.toml when it loads, as a vault added or removed changes the index and what to watch."""
-        self.write_index()
         watchers = [
             Watcher(build, quiet=quiet, options=options, name=vault.name)
             for vault, (build, options) in self.builds().items()
         ]
+        self.publish_index()
 
         def say(text, error=False):
             if error or not quiet:

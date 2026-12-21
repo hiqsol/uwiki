@@ -15,6 +15,24 @@ whether by alias and its anchor.
 list numbering and item anchors share one list walker.
 Done when no command but the renderer walks page text itself and the test suite passes unchanged.
 
+## Site attachments
+
+Publish each vault's referenced local attachments with its HTML and point links and embeds at those copies.
+The deployment template must serve them at the same URLs as an ordinary static server does.
+Rebuild or retire those copies as their vault changes, preserving files outside the site's generated output.
+Done when a site build and its deployment serve an embedded image and a linked download from each vault.
+
+## Shared build options
+
+Resolve build options once from typed values for CLI, vault config and site config.
+Site build should pass options directly to the builder and avoid turning them into CLI arguments.
+Done when each source of options validates the same types and a site can override a vault's true option with false.
+
+## Browser smoke tests
+
+Open a built fixture in a browser and exercise search, deep links and reload.
+Run the smoke tests in CI before expanding the reader's interactions.
+
 ## HTML is a reading IDE
 
 The one page HTML is a lightweight, fast IDE for humans reading a wiki that is the source others,

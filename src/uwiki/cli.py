@@ -180,14 +180,14 @@ def mv(args):
     try:
         move = Move(args.source, args.target, args.include, args.exclude)
         move.plan()
+        shown = os.path.relpath
+        if args.dry_run:
+            for line in move.diff(shown):
+                print(line)
+            return
+        move.run()
     except MoveError as e:
         raise UsageError(str(e)) from e
-    shown = lambda path: os.path.relpath(path)
-    if args.dry_run:
-        for line in move.diff(shown):
-            print(line)
-        return
-    move.run()
     print(f"mv {shown(move.source)} {shown(move.target)}")
     for rel in sorted(move.changes):
         print(f"updated links in {shown(move.full(rel))}")

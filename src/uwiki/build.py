@@ -19,7 +19,17 @@ from .order import Links, Order
 from .refs import Refs
 from .source import Source
 from .stats import Stats
-from .vault import Filter, Selection, cebabize, front_matter_items, front_matter_tree, read_parts, titleize
+from .vault import (
+    GENERATED_MARKDOWN,
+    Filter,
+    Selection,
+    cebabize,
+    front_matter_items,
+    front_matter_tree,
+    is_generated_markdown,
+    read_parts,
+    titleize,
+)
 
 ASSETS = os.path.join(os.path.dirname(os.path.realpath(__file__)), "assets")
 
@@ -31,6 +41,20 @@ class UsageError(ValueError):
 def read_asset(name):
     with open(os.path.join(ASSETS, name), encoding="utf-8") as f:
         return f.read()
+
+
+GENERATOR = '<meta name="generator" content="uwiki">'
+
+
+def is_built_html(path):
+    """Recognize a generated vault page by the generator tag in its head, or, as built by releases
+    before it, by the markup of its config box and data."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        if GENERATOR in f.read(1024):
+            return True
+        f.seek(0)
+        page = f.read()
+    return 'id="_config_box" class="box"' in page and 'type="application/json" id="data"' in page
 
 
 def write_atomic(file, text):
@@ -345,7 +369,8 @@ class Builder:
         return read_asset("reload.js").replace("{build}", self.build_id).replace("{mode}", mode)
 
     def md(self):
-        return "".join(self.converter(node).md(body) + self.md_backlinks(node) for node, body in self.nodes())
+        pages = "".join(self.converter(node).md(body) + self.md_backlinks(node) for node, body in self.nodes())
+        return f"{GENERATED_MARKDOWN}\n\n{pages}"
 
     @staticmethod
     def render(name, vars):
@@ -438,8 +463,22 @@ class Build:
             "front-matter": self.options.front_matter,
         }
 
+    def validate_outputs(self):
+        """Refuses outputs sharing a file or replacing one not built by uwiki, a source page included."""
+        targets = set()
+        for kind, file in self.outputs.items():
+            path = os.path.realpath(file)
+            if path in targets:
+                raise UsageError(f"build outputs point to the same file: {file}")
+            targets.add(path)
+            if os.path.exists(path):
+                generated = is_generated_markdown if kind == "md" else is_built_html
+                if not os.path.isfile(path) or not generated(path):
+                    raise UsageError(f"build output would overwrite an existing file: {file}")
+
     def run(self):
         """Scans vault, renders and writes outputs; returns problems instead of writing if any."""
+        self.validate_outputs()
         selection = self.scan()
         outdir = os.path.dirname(os.path.abspath(next(iter(self.outputs.values()))))
         build_id = str(time.time_ns())
@@ -448,6 +487,7 @@ class Build:
         texts = {kind: builder.html(self.title) if kind == "html" else builder.md() for kind in self.outputs}
         if builder.problems:
             return list(builder.problems)
+        self.validate_outputs()  # again: a file may have taken an output's place while rendering
         for kind, file in self.outputs.items():
             write_atomic(file, texts[kind])
         self.build_id = build_id

@@ -25,6 +25,9 @@ Writes `<name>.html` and `<name>.md`, named by `--title` or the folder, `-o out/
 the wiki is titled as its index page is (`README.md`, `index.md`), unless `--title` is given;
 a page shows its folders, metadata and front matter; a link to a page left out fails the build;
 `--up ./` links the logo before the title, and the `u` key, to the index of a site of several wikis.
+Build refuses to overwrite existing files unless they are recognized as uwiki output.
+It marks generated Markdown so vault scans skip it and subsequent builds can replace it.
+If the destination is an older unmarked export, move it aside or choose a new output path.
 [HTML page](HTML-page.md) tells what the HTML does.
 
 ## watch and serve
@@ -116,6 +119,7 @@ docs = { path = "~/src/app/docs", title = "App", exclude = ["drafts"] }
 - `site build` builds every vault into `<out>/<name>.html`, its `uwiki.toml` giving defaults,
   `[build]` and then the vault's own table overriding them, and writes `<out>/index.html`;
   a vault whose folder is missing is skipped with a warning and exit code 1
+- removing a vault from the config retires its generated HTML from the same output directory on build or watch restart
 - `site watch` writes the index, builds every vault, then each again on its change, in one process
   watching the folders of all, as `watch` does one; it restarts on change of uwiki and of `site.toml`,
   as a vault added or removed changes the index, unless `site.toml` fails to load
