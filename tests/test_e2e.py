@@ -2138,6 +2138,7 @@ class ServeTest(unittest.TestCase):
         write(os.path.join(self.vault, "index.md"), "See [[A]] ![[pic.png]].\n")
         write(os.path.join(self.vault, "A.md"), "Page A.\n")
         write(os.path.join(self.vault, "pic.png"), "png")
+        write(os.path.join(self.vault, "other.png"), "other")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -2165,6 +2166,8 @@ class ServeTest(unittest.TestCase):
             self.assertEqual(self.get(url.replace("wiki.html", "__uwiki/files/pic.png"))[2], "png")
             with self.assertRaises(HTTPError):
                 self.get(url.replace("wiki.html", "__uwiki/files/A.md"))
+            with self.assertRaises(HTTPError):  # a file no page references
+                self.get(url.replace("wiki.html", "__uwiki/files/other.png"))
             self.assertEqual(self.get(url.replace("wiki.html", ""))[1], url)
             write(os.path.join(self.vault, "A.md"), "Page A changed.\n")
             self.assertIn("built 2 pages", serve.line())
@@ -2689,7 +2692,9 @@ class StatsTest(unittest.TestCase):
         data = json.loads(self.stats("vault", "--json"))
         self.assertEqual(data["orphans"], 2)
         self.assertEqual([p["path"] for p in data["pages"] if p["orphan"]], ["vault/R&D <x>.md", "vault/root.md"])
-        self.assertEqual(self.stats("vault").splitlines()[-1], "orphans: 2, check --orphans lists them")
+        lines = self.stats("vault").splitlines()
+        self.assertEqual(lines[-3], "orphans: 2, check --orphans lists them")
+        self.assertEqual(lines[-1], "files: 2 referenced, 28B; 1 unused, 11B, check --unused-files lists them")
         self.assertEqual(sorted(data["groups"]), ["vault", "vault/Archive", "vault/Projects", "vault/Projects/Alpha"])
 
     def test_markdown_links_count_for_orphans(self):
@@ -3185,6 +3190,343 @@ class SiteTest(unittest.TestCase):
             res = run("site", "init", "mysite")
         self.assertEqual(res.returncode, 2)
         self.assertIn("site init runs copier", res.stderr)
+
+
+def png(width, height, text=b""):
+    """PNG of a red image, with a text chunk if given."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = b"".join(b"\0" + b"\xff\0\0" * width for _ in range(height))
+    head = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    extra = chunk(b"tEXt", text) if text else b""
+    return (
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + extra + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    )
+
+
+def jpeg(width, height, orientation=1, secret=b"SECRET-PLACE"):
+    """JPEG header with EXIF holding orientation and a description, enough for sizes and stripping."""
+    import struct
+
+    entries = [(0x010E, 2, len(secret) + 1), (0x0112, 3, 1)]
+    ifd = struct.pack(">H", len(entries))
+    data_at = 8 + 2 + 12 * len(entries) + 4
+    for tag, typ, count in entries:
+        if typ == 2:
+            ifd += struct.pack(">HHII", tag, typ, count, data_at)
+        else:
+            ifd += struct.pack(">HHI", tag, typ, count) + struct.pack(">HH", orientation, 0)
+    tiff = b"MM\0\x2a" + struct.pack(">I", 8) + ifd + struct.pack(">I", 0) + secret + b"\0"
+    app1 = b"Exif\0\0" + tiff
+    app0 = b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0"
+    sof = b"\x08" + struct.pack(">HH", height, width) + b"\x03\x01\x11\0\x02\x11\x01\x03\x11\x01"
+    seg = lambda marker, body: b"\xff" + bytes([marker]) + struct.pack(">H", len(body) + 2) + body
+    return (
+        b"\xff\xd8"
+        + seg(0xE0, app0)
+        + seg(0xE1, app1)
+        + seg(0xC0, sof)
+        + seg(0xDA, b"\x01\x01\0\x3f\0")
+        + b"\0\xff\xd9"
+    )
+
+
+SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 120 60">'
+    '<script>alert(1)</script><rect width="120" height="60" fill="blue" onclick="steal()"/>'
+    '<a xlink:href="javascript:steal()"><text>x</text></a><foreignObject><p>html</p></foreignObject></svg>'
+)
+
+
+class AttachmentsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.vault = os.path.join(self.tmp.name, "wiki")
+        self.out = os.path.join(self.tmp.name, "out")
+        write(
+            os.path.join(self.vault, "index.md"),
+            "# Wiki\n\n"
+            'Wiki ![[red.png]] sized ![[red.png|20]] md ![Red dot](img/red.png "A title") ![[logo.svg]]\n'
+            "Dark ![d](img/red.png#gh-dark-mode-only) [manual](docs/manual.pdf#page=2) [[manual.pdf|Manual]]\n\n"
+            "![[manual.pdf#page=3]]\n\n![[clip.mp4]]\n\n![[song.mp3]]\n\n"
+            '<img src="img/logo.svg" width="10"> `![code](img/red.png)`\n\nSee [[Sub]].\n',
+        )
+        write(os.path.join(self.vault, "sub", "Sub.md"), "# Sub\n\n![again](../img/red.png)\n")
+        write(os.path.join(self.vault, "img", "red.png"), png(40, 20, b"Author\0Someone"), "wb")
+        write(os.path.join(self.vault, "img", "logo.svg"), SVG)
+        write(os.path.join(self.vault, "docs", "manual.pdf"), b"%PDF-1.4", "wb")
+        write(os.path.join(self.vault, "clip.mp4"), b"mp4", "wb")
+        write(os.path.join(self.vault, "song.mp3"), b"mp3", "wb")
+        write(os.path.join(self.vault, "unused.bin"), b"x", "wb")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def build(self, *args, output="index.html"):
+        res = run("build", self.vault, "-o", os.path.join(self.out, output), "--html", *args)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return read(os.path.join(self.out, output))
+
+    def test_both_syntaxes_and_raw_html_point_at_the_same_file(self):
+        html = self.build()
+        src = quote(os.path.relpath(os.path.join(self.vault, "img", "red.png"), self.out))
+        lazy = 'loading="lazy" decoding="async"'
+        self.assertIn(f'<img src="{src}" alt="red.png" width="40" height="20" {lazy} />', html)
+        self.assertIn(f'<img src="{src}" alt="red.png" width="20" height="10" {lazy} />', html)  # scaled
+        self.assertIn(f'<img src="{src}" alt="Red dot" width="40" height="20" {lazy} title="A title" />', html)
+        self.assertIn(f'<img src="{src}" alt="again" width="40" height="20" {lazy} />', html)
+        self.assertIn(f'<img src="{src}" alt="d" width="40" height="20" class="dark-only" {lazy} />', html)
+        svg = quote(os.path.relpath(os.path.join(self.vault, "img", "logo.svg"), self.out))
+        self.assertIn(f'<img src="{svg}" alt="logo.svg" width="120" height="60" {lazy} />', html)
+        self.assertIn(f'<img src="{svg}" width="10">', html)  # raw HTML
+        self.assertIn("<code>![code](img/red.png)</code>", html)
+
+    def test_media_embeds(self):
+        html = self.build("--attachments", "copy")
+        self.assertIn('<a href="files/docs/manual.pdf#page=2">manual</a>', html)
+        self.assertIn('<a href="files/docs/manual.pdf">Manual</a>', html)
+        self.assertIn(
+            '<iframe class="pdf" src="files/docs/manual.pdf#page=3" title="manual.pdf" loading="lazy"></iframe>', html
+        )
+        self.assertIn('<video controls preload="metadata" src="files/clip.mp4"></video>', html)
+        self.assertIn('<audio controls preload="metadata" src="files/song.mp3"></audio>', html)
+        css = read(os.path.join(SRC, "uwiki", "assets", "uwiki.css"))
+        self.assertIn(".content img.light-only {\n    display: none;", css)
+
+    def test_copy_beside_the_page_and_retire(self):
+        html = self.build("--attachments", "copy")
+        files = os.path.join(self.out, "files")
+        self.assertIn('<img src="files/img/red.png"', html)
+        copied = sorted(
+            os.path.relpath(os.path.join(d, f), files).replace(os.sep, "/") for d, _, fs in os.walk(files) for f in fs
+        )
+        self.assertEqual(
+            copied,
+            [".uwiki-files.json", "clip.mp4", "docs/manual.pdf", "img/logo.svg", "img/red.png", "song.mp3"],
+        )
+        svg = read(os.path.join(files, "img", "logo.svg"))
+        for unsafe in ("script", "onclick", "javascript:", "foreignObject"):
+            self.assertNotIn(unsafe, svg)
+        self.assertIn('fill="blue"', svg)
+        source = os.stat(os.path.join(self.vault, "clip.mp4"))
+        self.assertEqual(os.stat(os.path.join(files, "clip.mp4")).st_mtime_ns, source.st_mtime_ns)
+        write(os.path.join(files, "mine.txt"), "kept")
+        text = read(os.path.join(self.vault, "index.md")).replace("![[clip.mp4]]", "")
+        write(os.path.join(self.vault, "index.md"), text)
+        self.build("--attachments", "copy")
+        self.assertFalse(os.path.exists(os.path.join(files, "clip.mp4")))
+        self.assertTrue(os.path.exists(os.path.join(files, "mine.txt")))
+        self.build("--attachments", "copy", output="Wiki.html")
+        self.assertTrue(os.path.exists(os.path.join(self.out, "Wiki_files", "img", "red.png")))
+
+    def test_copy_refuses_a_folder_uwiki_did_not_make(self):
+        write(os.path.join(self.out, "files", "mine.txt"), "mine")
+        res = run("build", self.vault, "-o", os.path.join(self.out, "index.html"), "--attachments", "copy")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("folder uwiki did not make", res.stderr)
+
+    def test_copies_of_an_output_inside_the_vault_are_no_attachments(self):
+        out = os.path.join(self.vault, "public")
+        for _ in range(2):
+            res = run("build", self.vault, "-o", os.path.join(out, "index.html"), "--attachments", "copy")
+            self.assertEqual(res.returncode, 0, res.stderr)
+        html = read(os.path.join(out, "index.html"))
+        self.assertNotIn("files/public", html)
+        self.assertFalse(os.path.exists(os.path.join(out, "files", "public")))
+
+    def test_embed_images_once(self):
+        html = self.build("--attachments", "embed")
+        assets = json.loads(re.search(r'<script type="application/json" id="assets">(.*?)</script>', html)[1])
+        self.assertEqual(sorted(assets), ["1", "2"])
+        self.assertTrue(assets["1"].startswith("data:image/png;base64,"))
+        self.assertTrue(assets["2"].startswith("data:image/svg+xml,%3Csvg"))
+        self.assertEqual(html.count('data-asset="1"'), 5)
+        self.assertIn('<img data-asset="2" width="10">', html)  # raw HTML too
+        self.assertNotIn("files/", html)
+        js = read(os.path.join(SRC, "uwiki", "assets", "uwiki.js"))
+        self.assertIn('querySelectorAll("img[data-asset]")', js)
+        html = self.build("--attachments", "embed", "--embed-max", "100")
+        self.assertNotIn("data:image/png", html)  # over the limit, linked
+        self.assertNotIn('id="assets"', html)
+
+    def test_strip_metadata(self):
+        from uwiki import files
+
+        stripped = files.strip_metadata("x.png", png(4, 2, b"Author\0Someone"))
+        self.assertNotIn(b"Someone", stripped)
+        self.assertEqual(files.image_size("x.png", stripped), (4, 2))
+        photo = jpeg(300, 200, orientation=6)
+        self.assertEqual(files.image_size("x.jpg", photo), (200, 300))  # turned as the browser shows it
+        stripped = files.strip_metadata("x.jpg", photo)
+        self.assertNotIn(b"SECRET-PLACE", stripped)
+        self.assertEqual(files.image_size("x.jpg", stripped), (200, 300))  # orientation kept
+        self.assertEqual(files.strip_metadata("x.jpg", jpeg(3, 2)).count(b"Exif"), 0)
+        html = self.build("--attachments", "embed", "--strip-metadata")
+        data = re.search(r'"1":"data:image/png;base64,([^"]+)"', html)[1]
+        self.assertNotIn(b"Someone", __import__("base64").b64decode(data))
+
+    def test_image_sizes(self):
+        import struct
+
+        from uwiki import files
+
+        self.assertEqual(files.image_size("a.gif", b"GIF89a" + struct.pack("<HH", 7, 5)), (7, 5))
+        bmp = b"BM" + b"\0" * 16 + struct.pack("<ii", 9, -4)
+        self.assertEqual(files.image_size("a.bmp", bmp), (9, 4))
+        vp8x = b"RIFF\0\0\0\0WEBPVP8X" + b"\0" * 8 + (99).to_bytes(3, "little") + (49).to_bytes(3, "little")
+        self.assertEqual(files.image_size("a.webp", vp8x), (100, 50))
+        self.assertEqual(files.image_size("a.svg", b'<svg width="30px" height="10">'), (30, 10))
+        self.assertEqual(files.image_size("a.svg", b'<svg width="50" viewBox="0 0 100 20">'), (50, 10))
+        self.assertIsNone(files.image_size("a.png", b"not really png"))
+
+    def test_files_url_names_copies_by_hash(self):
+        html = self.build("--files-url", "https://cdn.example.com/wiki/")
+        m = re.search(r'<img src="https://cdn\.example\.com/wiki/([0-9a-f]{16})/red\.png"', html)
+        self.assertTrue(m)
+        self.assertTrue(os.path.exists(os.path.join(self.out, "files", m[1], "red.png")))
+        manifest = json.loads(read(os.path.join(self.out, "files", ".uwiki-files.json")))
+        self.assertIn(m[1], manifest["hashes"].values())
+
+    def test_check_reports_files(self):
+        index = os.path.join(self.vault, "index.md")
+        write(
+            index,
+            read(index) + '\n![gone](img/gone.png) ![out](../../x.png) <img src="none.svg"> [n](nope.zip)\n'
+            "[[nope.pdf]] [[manual.pdf#page=9]] ![lfs](img/big.png)\n",
+        )
+        write(os.path.join(self.vault, "img", "big.png"), "version https://git-lfs.github.com/spec/v1\noid x\n")
+        res = run("check", self.vault, "--unused-files", "--max-file-size", "100")
+        lines = res.stdout.splitlines()
+        shown = lambda text: next((line for line in lines if text in line), None)
+        self.assertTrue(shown("missing image: img/gone.png"), res.stdout)
+        self.assertTrue(shown("image leaves vault: ../../x.png"))
+        self.assertTrue(shown("missing file: none.svg"))
+        self.assertTrue(shown("missing file: nope.zip"))
+        self.assertTrue(shown("missing file: [[nope.pdf]]"))
+        self.assertIsNone(shown("manual.pdf#page=9"))
+        self.assertTrue(shown("Git LFS pointer, not the file: img/big.png"))
+        self.assertTrue(shown("unused.bin: unused file"))
+        self.assertTrue(shown("warning: file over 100B: img/red.png"))
+        self.assertEqual(res.returncode, 1)
+
+    def test_ls_uses(self):
+        res = run("ls", self.vault, "--uses")
+        uses = dict(reversed(line.split("\t")) for line in res.stdout.splitlines())
+        self.assertEqual(uses[os.path.join(self.vault, "img", "red.png")], "2")
+        self.assertEqual(uses[os.path.join(self.vault, "unused.bin")], "0")
+
+
+class RemoteTest(unittest.TestCase):
+    """Remote images downloaded into a cache, and remote links checked, against a local server."""
+
+    def setUp(self):
+        from functools import partial
+        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.served = os.path.join(self.tmp.name, "served")
+        write(os.path.join(self.served, "dot.png"), png(3, 3), "wb")
+        handler = partial(SimpleHTTPRequestHandler, directory=self.served)
+        handler.log_message = lambda *args: None
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.vault = os.path.join(self.tmp.name, "wiki")
+        write(
+            os.path.join(self.vault, "index.md"),
+            f"Remote ![dot]({self.url}/dot.png) and [gone]({self.url}/gone.html).\n",
+        )
+        self.cache = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": os.path.join(self.tmp.name, "cache")})
+        self.cache.start()
+
+    def tearDown(self):
+        self.cache.stop()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.tmp.cleanup()
+
+    def test_download_copies_and_uses_the_cache_offline(self):
+        out = os.path.join(self.tmp.name, "out", "index.html")
+        res = run("build", self.vault, "-o", out, "--html", "--download", "--attachments", "copy")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        m = re.search(r'<img src="(files/_remote/[0-9a-f]{16}/dot\.png)" alt="dot" width="3" height="3"', read(out))
+        self.assertTrue(m)
+        self.assertTrue(os.path.exists(os.path.join(os.path.dirname(out), m[1])))
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        res = run("build", self.vault, "-o", out, "--html", "--download", "--attachments", "embed")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('<img data-asset="1" alt="dot" width="3" height="3"', read(out))  # from the cache
+
+    def test_without_download_remote_stays(self):
+        out = os.path.join(self.tmp.name, "out", "index.html")
+        self.assertEqual(run("build", self.vault, "-o", out, "--html").returncode, 0)
+        self.assertIn(f'<img src="{self.url}/dot.png" alt="dot" />', read(out))
+
+    def test_check_remote(self):
+        res = run("check", self.vault, "--remote")
+        self.assertEqual(res.stdout.splitlines(), [f"{self.vault}/index.md:1: dead link (404): {self.url}/gone.html"])
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(run("check", self.vault).returncode, 0)  # offline unless asked
+
+
+class SiteAttachmentsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.site = os.path.join(self.tmp.name, "site")
+        self.pages = os.path.join(self.site, "pages")
+        write(os.path.join(self.tmp.name, "a", "index.md"), "![[pic.png]] [[doc.pdf]]\n")
+        write(os.path.join(self.tmp.name, "a", "pic.png"), png(2, 2), "wb")
+        write(os.path.join(self.tmp.name, "a", "doc.pdf"), b"%PDF", "wb")
+        write(os.path.join(self.tmp.name, "b", "index.md"), "Bee.\n")
+        write(os.path.join(self.site, "site.toml"), '[vaults]\nalpha = "../a"\nbeta = "../b"\n')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_vault_folders_with_files_and_old_pages_sent_on(self):
+        old = os.path.join(self.pages, "alpha.html")
+        write(old, '<meta name="generator" content="uwiki">old page\n')
+        res = run("site", "build", self.site)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        page = read(os.path.join(self.pages, "alpha", "index.html"))
+        self.assertIn('<img src="files/pic.png"', page)
+        self.assertIn('<a href="files/doc.pdf">doc.pdf</a>', page)
+        self.assertTrue(os.path.exists(os.path.join(self.pages, "alpha", "files", "pic.png")))
+        self.assertIn('location.replace("alpha/" + location.search + location.hash)', read(old))
+        self.assertFalse(os.path.exists(os.path.join(self.pages, "beta.html")))  # none before, none now
+        write(os.path.join(self.pages, "alpha", "notes.txt"), "mine")
+        write(os.path.join(self.site, "site.toml"), '[vaults]\nbeta = "../b"\n')
+        self.assertEqual(run("site", "build", self.site).returncode, 0)
+        self.assertEqual(os.listdir(os.path.join(self.pages, "alpha")), ["notes.txt"])
+        self.assertFalse(os.path.exists(old))
+
+    def test_served_by_a_plain_static_server(self):
+        from functools import partial
+        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+        from urllib.request import urlopen
+
+        self.assertEqual(run("site", "build", self.site).returncode, 0)
+        handler = partial(SimpleHTTPRequestHandler, directory=self.pages)
+        handler.log_message = lambda *args: None
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{httpd.server_address[1]}"
+            with urlopen(base + "/alpha", timeout=5) as r:
+                self.assertEqual(r.geturl(), base + "/alpha/")
+                self.assertIn(b'<img src="files/pic.png"', r.read())
+            with urlopen(base + "/alpha/files/pic.png", timeout=5) as r:
+                self.assertEqual(r.read(), png(2, 2))
+            with urlopen(base + "/alpha/files/doc.pdf", timeout=5) as r:
+                self.assertEqual(r.read(), b"%PDF")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 if __name__ == "__main__":

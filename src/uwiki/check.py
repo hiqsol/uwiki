@@ -36,6 +36,7 @@ class CheckOptions:
     stale_date: tuple = ()
     stale_until: str = ""
     unused_files: bool = False
+    remote: bool = False
     max_file_size: int = 0
 
     @classmethod
@@ -203,6 +204,25 @@ class CheckConverter(Converter):
         self.lists[-1][1] = num
 
 
+def remote_problem(url, timeout=10):
+    """What is wrong with a remote URL, `dead link (404)` or `unreachable link (reason)`, empty if it answers."""
+    import urllib.error
+    import urllib.request
+
+    for method in ("HEAD", "GET"):
+        request = urllib.request.Request(url, method=method, headers={"User-Agent": "uwiki"})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout):
+                return ""
+        except urllib.error.HTTPError as e:
+            if method == "HEAD" and e.code in (403, 405, 501):
+                continue  # servers refusing HEAD may answer GET
+            return f"dead link ({e.code})"
+        except (OSError, ValueError) as e:
+            return f"unreachable link ({getattr(e, 'reason', e)})"
+    return ""
+
+
 class Checker:
     """Checks vault consistency the way builder sees it, reports problems as `path:line: message`."""
 
@@ -237,6 +257,8 @@ class Checker:
             self.check_mentions()
         if self.options.unused_files:
             self.check_unused_files()
+        if self.options.remote:
+            self.check_remote()
         self.check_layers()
         self.check_acyclic()
         self.check_inverse()
@@ -405,6 +427,29 @@ class Checker:
                     self.add(page, shown, mention.line + 1, f"own term not bold: {mention.text}", True)
                 else:
                     self.add(page, shown, mention.line + 1, f"unlinked mention: {mention.text}", True)
+
+    def check_remote(self):
+        """Reports http and https links and images outside code that do not answer or answer with an error,
+        each URL asked once, several at a time."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from .ls import Listing
+
+        found = {}  # url: [(page, shown, line)]
+        for page, (_, shown) in self.checked.items():
+            try:
+                text = read_parts(page.source.fullpath)[0]
+            except (OSError, UnicodeDecodeError):
+                continue
+            for i, line in Converter.prose(text):
+                for url in Listing.URL.findall(Converter.CODE.sub(" ", line)):
+                    found.setdefault(Listing.trim(url), []).append((page, shown, i + 1))
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            answers = dict(zip(found, pool.map(remote_problem, found), strict=True))
+        for url, places in found.items():
+            if answers[url]:
+                for page, shown, line in places:
+                    self.add(page, shown, line, f"{answers[url]}: {url}")
 
     def check_unused_files(self):
         """Attachments of the vault no checked page references, by name or path, as `path: unused file`."""

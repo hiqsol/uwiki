@@ -4,8 +4,10 @@ import os
 import re
 from pathlib import Path
 
+from .attachments import show_size
 from .convert import Converter
 from .order import Links
+from .uses import Uses
 from .vault import Filter, Vaults, read_parts
 
 
@@ -24,6 +26,7 @@ class Stats:
         self.pages = []
         self.incoming = {}  # page file: links to it from counted pages
         self.links = {}  # scanner: links of its pages
+        self.files = []  # (shown path, pages referencing it, size) of attachments
 
     def collect(self):
         for scanner, page, shown in self.vaults.files():
@@ -33,6 +36,7 @@ class Stats:
             for target, *_ in self.links[scanner].of(page):
                 if target.source and target.source is not page.source:
                     self.incoming[target.source.fullpath] = self.incoming.get(target.source.fullpath, 0) + 1
+        self.files = Uses(self.vaults).collect().files()
         orphans = {page.source.fullpath for links in self.links.values() for page in links.orphans() if page.source}
         for page in self.pages:
             page["incoming"] = self.incoming.get(page["file"], 0)
@@ -111,8 +115,15 @@ class Stats:
             "total": self.total(),
             "largest": [p["path"] for p in self.largest(top)],
             "orphans": self.orphans(),
+            "files": self.file_counts(),
             "pages": pages,
         }
+
+    def file_counts(self):
+        """Attachments the pages reference and their bytes, and those no page references."""
+        used = [size for _, n, size in self.files if n]
+        unused = [size for _, n, size in self.files if not n]
+        return {"referenced": len(used), "bytes": sum(used), "unused": len(unused), "unused_bytes": sum(unused)}
 
     def report(self, top):
         rows = [(name, row) for name, row in self.groups().items()] + [("total", self.total())]
@@ -128,4 +139,12 @@ class Stats:
         orphans = self.orphans()
         if orphans:
             lines += ["", f"orphans: {orphans}, check --orphans lists them"]
+        files = self.file_counts()
+        if files["referenced"] or files["unused"]:
+            text = f"files: {files['referenced']} referenced, {show_size(files['bytes'])}"
+            if files["unused"]:
+                text += (
+                    f"; {files['unused']} unused, {show_size(files['unused_bytes'])}, check --unused-files lists them"
+                )
+            lines += ["", text]
         return "\n".join(lines)

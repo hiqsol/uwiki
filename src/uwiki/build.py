@@ -487,6 +487,7 @@ class Build:
             "exclude": self.exclude,
             "backlinks": self.options.backlinks,
             "front-matter": self.options.front_matter,
+            "attachments": self.options.files.mode,
         }
 
     def validate_outputs(self):

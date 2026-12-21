@@ -48,6 +48,12 @@ class Listing:
                 res.update(map(self.trim, self.URL.findall(Converter.CODE.sub(" ", line))))
         return sorted(res)
 
+    def attachments(self):
+        """Attachments as `pages<TAB>path`: how many pages reference each, 0 for the ones none does."""
+        from .uses import Uses
+
+        return [f"{n}\t{shown}" for shown, n, _ in Uses(self.vaults).collect().files()]
+
     def refs(self):
         """Refs defined in the files, as `ref<TAB>path:line<TAB>what it defines`, by path and line:
         what agents grep to find where `doc:245` leads."""

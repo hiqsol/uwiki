@@ -275,6 +275,7 @@ def check(args):
         stale_date=tuple(args.stale_date),
         stale_until=args.stale_until,
         unused_files=args.unused_files,
+        remote=args.remote,
         max_file_size=check_size(args.max_file_size),
     )
     checker = Checker(args.paths, args.include, args.exclude, options)
@@ -328,7 +329,16 @@ def ls(args):
         text = sys.stdin.read()
         only = [name for name in (text.split("\0") if "\0" in text else text.splitlines()) if name]
     listing = Listing(args.paths, args.include, args.exclude, only)
-    for line in listing.urls() if args.external else listing.refs() if args.refs else listing.files():
+    lines = (
+        listing.urls()
+        if args.external
+        else listing.refs()
+        if args.refs
+        else listing.attachments()
+        if args.uses
+        else listing.files()
+    )
+    for line in lines:
         print(line, end="\0" if args.null else "\n")
 
 
@@ -492,7 +502,7 @@ def parser():
         "check",
         "check unresolved links and headings, missing images, frontmatter syntax and list numbering",
         f"[--no-folder-links] [--orphans] [--unlisted] [--mentions] [--max-lines N] [--acyclic KEY] "
-        f"[--stale-days N --stale-date KEY] [--stale-until KEY] [--unused-files] [--max-file-size SIZE] {FILTER_USAGE}",
+        f"[--stale-days N --stale-date KEY] [--stale-until KEY] [--unused-files] [--max-file-size SIZE] [--remote] {FILTER_USAGE}",
     )
     add_paths(p, "folders or files to check")
     p.add_argument("--no-folder-links", action="store_true", help="report links to folders, not files")
@@ -577,6 +587,11 @@ def parser():
     )
     p.add_argument("--unused-files", action="store_true", help="report attachments no page references")
     p.add_argument(
+        "--remote",
+        action="store_true",
+        help="report http and https links and images that do not answer or answer with an error; goes online",
+    )
+    p.add_argument(
         "--max-file-size",
         metavar="SIZE",
         help="warn about referenced files over this size, as 5M, exit code stays as is",
@@ -650,8 +665,8 @@ def parser():
     p = command(
         commands,
         "ls",
-        "list markdown files, external links or refs defined in them, one per line",
-        f"[--external | --refs] [-z] {FILTER_USAGE} [--only FILE...]",
+        "list markdown files, external links, refs defined in them or attachments, one per line",
+        f"[--external | --refs | --uses] [-z] {FILTER_USAGE} [--only FILE...]",
     )
     add_paths(p, "folders or files to list")
     p.add_argument(
@@ -661,6 +676,11 @@ def parser():
         "--refs",
         action="store_true",
         help="list refs defined in them instead: ref, path:line and what it defines, tab separated",
+    )
+    p.add_argument(
+        "--uses",
+        action="store_true",
+        help="list attachments instead: how many pages use each, 0 for none, and path, tab separated",
     )
     p.add_argument("-z", "--null", action="store_true", help="end lines with NUL, for xargs -0")
     p.add_argument(

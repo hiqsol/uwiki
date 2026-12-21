@@ -43,8 +43,8 @@ def parse_size(value):
 def show_size(n):
     for unit, size in (("G", 1 << 30), ("M", 1 << 20), ("k", 1 << 10)):
         if n >= size:
-            return f"{n / size:.1f}{unit}".replace(".0", "")
-    return str(n)
+            return f"{n / size:.1f}".removesuffix(".0") + unit
+    return f"{n}B"
 
 
 @dataclass

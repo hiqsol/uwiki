@@ -21,6 +21,7 @@ uv tool install git+https://github.com/hiqsol/uwiki
 
 ```
 uwiki build docs             # docs.html and docs.md, one file each
+uwiki build docs -o public/index.html --attachments copy # with the files pages reference, for any web server
 uwiki serve docs --open      # serve the HTML, rebuilding and reloading on change
 uwiki check docs --orphans   # broken links, front matter, unlinked pages
 uwiki mv docs/A.md docs/B.md # move a page rewriting every link to it

@@ -19,6 +19,10 @@
 - tokens estimated as 4 bytes of UTF-8 each, so text in other scripts than Latin counts more
 - code blocks highlighted by Prism and `mermaid` blocks drawn as they near the window, the libraries
   loaded from CDNs on first need; offline, code stays plain
+- images load as they near the window with the size of their file, `![[pic.png|300]]` scaled to it,
+  so the page does not shift; `#gh-dark-mode-only` and `#gh-light-mode-only` show one in its color scheme only,
+  as GitHub does; `![[clip.mp4]]` plays as video, `![[x.mp3]]` as audio, `![[doc.pdf#page=3]]` shows the PDF
+  at that page; images [build](Commands.md#attachments) embeds are kept once in the HTML however often shown
 
 ## Sidebar
 

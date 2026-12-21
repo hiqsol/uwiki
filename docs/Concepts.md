@@ -31,6 +31,8 @@ Links resolve the same way in every command, [refs](#refs) too:
 - `[[Page#Heading]]`, `[[Page#3]]` item 3 of the first numbered list of Page, `[[Page#Heading#3]]` under Heading
 - `[text](../Page.md#heading)` by path relative to the page, heading by its GitHub anchor
 - embeds `![[Page]]`, `![[Page#Heading]]`, `![[image.png|300]]`, callouts `> [!note] Title`
+- attachments, files that are not pages, by name as `[[doc.pdf]]` and `![[pic.png]]`, nearest first,
+  or by path relative to the page as `[doc](files/doc.pdf)`, `![alt](../img/pic.png)` and raw HTML `src`
 
 ## Links, mentions and refs
 
