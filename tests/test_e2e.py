@@ -1701,7 +1701,7 @@ class TemplateIdTest(unittest.TestCase):
         box = html[html.index('<dialog id="_config_box"') :]
         self.assertIn(
             '<pre><code class="language-toml">paths = [&quot;.&quot;]\ntitle = &quot;wiki&quot;\ninclude = []\nexclude = [&quot;drafts&quot;]\n'
-            "backlinks = false\nfront-matter = true\n</code></pre>",
+            "backlinks = false\nfront-matter = true\nattachments = &quot;link&quot;\n</code></pre>",
             box,
         )
         self.assertIn(
