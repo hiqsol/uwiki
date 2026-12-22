@@ -3443,6 +3443,21 @@ class AttachmentsTest(unittest.TestCase):
             "[[guide.pdf#page=3|Page three]] [[guide.pdf#page=2]]", read(os.path.join(self.vault, "index.md"))
         )
 
+    def test_every_path_of_a_raw_html_tag(self):
+        index = os.path.join(self.vault, "index.md")
+        write(index, '# Wiki\n\n<video src="clip.mp4" controls poster="img/red.png"></video>\n')
+        tag = '<video src="files/clip.mp4" controls poster="files/img/red.png">'
+        self.assertIn(tag, self.build("--attachments", "copy"))
+        self.assertTrue(os.path.exists(os.path.join(self.out, "files", "img", "red.png")))
+        for old, new in (("clip.mp4", "film.mp4"), ("img/red.png", "blue.png")):
+            self.assertEqual(run("mv", old, new, cwd=self.vault).returncode, 0)
+        self.assertIn('<video src="film.mp4" controls poster="blue.png"></video>', read(index))
+        write(index, '# Wiki\n\n<video src="no.mp4"\nposter="no.png"></video>\n')
+        self.assertEqual(
+            run("check", self.vault).stdout.splitlines(),
+            [f"{index}:3: missing file: no.mp4", f"{index}:4: missing file: no.png"],
+        )
+
     def test_mv_keeps_image_syntax(self):
         text = (
             '# Sub\n\n## Logo ![r](%(up)simg/red.png "T")\n\n[![r](<%(up)simg/red.png>)](%(up)sindex.md) '

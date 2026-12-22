@@ -82,9 +82,9 @@ class CheckConverter(Converter):
             self.check_file(match[3], self.line_of(match), "image")
         return super().markdown_image(match)
 
-    def html_src(self, match):
-        self.check_file(match[6], self.line_of(match), "file")
-        return super().html_src(match)
+    def html_src(self, match, tag):
+        self.check_file(match[4], self.line_of(match), "file")
+        return super().html_src(match, tag)
 
     def check_file(self, href, line, kind):
         """A local image or raw HTML source names a file in the vault."""

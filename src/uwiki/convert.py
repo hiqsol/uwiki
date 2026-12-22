@@ -24,10 +24,8 @@ class Converter:
     MD_IMAGE = re.compile(
         r"""(`+).*?\1|\[\[.+?\]\]|!\[([^\]]*)\]\(<?([^)\s<>]+)>?(?:[ \t]+(?:"([^"]*)"|'([^']*)'))?\)"""
     )
-    HTML_SRC = re.compile(
-        r"""(<(img|video|audio|source|track|iframe|embed)\b[^>]*?\s)(src|poster)(\s*=\s*)(["'])([^"'<>]*)\5""",
-        re.IGNORECASE,
-    )
+    HTML_MEDIA = re.compile(r"<(img|video|audio|source|track|iframe|embed)\b[^>]*", re.IGNORECASE)
+    HTML_SRC = re.compile(r"""(?<=\s)(src|poster)(\s*=\s*)(["'])([^"'<>]*)\3""", re.IGNORECASE)
     MEDIA_MARK = re.compile("\0(\\d+)\0")
     SCHEME_MODES = MappingProxyType({"gh-dark-mode-only": "dark-only", "gh-light-mode-only": "light-only"})
     LINK_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*(<[^>\s]*>|\S+)")
@@ -261,7 +259,7 @@ class Converter:
                 out = self.callout(*callout.groups(), body, body_start)
             else:
                 while (
-                    self.open_bracket(line)
+                    self.wraps(line)
                     and not self.HEADING.match(line)
                     and i < len(lines)
                     and lines[i].strip()
@@ -297,10 +295,10 @@ class Converter:
         return f'<span class="problem-at {kind}" id="problem-{self.page.anchor}-{line}" title="{title}"></span>'
 
     @classmethod
-    def open_bracket(cls, text):
-        """Whether text leaves link text open, as link text wrapped to the next line does."""
+    def wraps(cls, text):
+        """Whether text leaves link text or a raw HTML media tag open, as one wrapped to the next line does."""
         text = cls.CODE.sub("", text.replace("\\[", "").replace("\\]", ""))
-        return text.count("[") > text.count("]")
+        return text.count("[") > text.count("]") or any(m.end() == len(text) for m in cls.HTML_MEDIA.finditer(text))
 
     def callout(self, kind, fold, title, body, start=1):
         """Callout as HTML block around its body, `lines` its title line for the block, the lines of the body."""
@@ -367,7 +365,7 @@ class Converter:
         """Text with its links converted and marks in place of media, for no later pass to convert them again."""
         self.media_marks = []
         if "<" in text:
-            text = self.outside_code(text, lambda part: self.HTML_SRC.sub(self.html_src, part))
+            text = self.outside_code(text, lambda part: self.HTML_MEDIA.sub(self.html_media, part))
         if "![" in text:
             text = self.MD_IMAGE.sub(self.markdown_image, text)
         return self.outside_code(self.MD_LINK.sub(self.markdown_link, text), self.process_links)
@@ -395,21 +393,27 @@ class Converter:
         media = self.media(path, match[2], alt=match[2], title=match[4] or match[5] or "", fragment=fragment)
         return self.mark_media(media, match[0])
 
-    def html_src(self, match):
-        """`src` of raw HTML media pointing at a vault file as an embed of it does."""
-        value = match[6]
-        image = match[2].lower() == "img" and match[3].lower() == "src"
+    def html_media(self, match):
+        """Raw HTML media tag with each of its paths converted, as a video has both `src` and `poster`."""
+        res, pos = "", match.start()
+        for m in self.HTML_SRC.finditer(match.string, match.start(), match.end()):
+            res += match.string[pos : m.start()] + self.html_src(m, match[1].lower())
+            pos = m.end()
+        return res + match.string[pos : match.end()]
+
+    def html_src(self, match, tag):
+        """`src` or `poster` of a raw HTML media tag pointing at a vault file as an embed of it does."""
+        value = match[4]
+        image = tag == "img" and match[1].lower() == "src"
         path = self.file_ref(value) or (self.remote_file(value) if image else None)
         if path is None:
             return match[0]
-        fragment = unquote(value).partition("#")[2]
         src = self.file_src(path, image=image)
         if src.startswith("asset:"):
             name, src = "data-asset", src[6:]
         else:
-            name, src = match[3], html.escape(src + self.fragment(fragment))
-        attribute = f"{name}{match[4]}{match[5]}{src}{match[5]}"
-        return match[1] + self.mark_media(attribute, match[0][len(match[1]) :])
+            name, src = match[1], html.escape(src + self.fragment(unquote(value).partition("#")[2]))
+        return self.mark_media(f"{name}{match[2]}{match[3]}{src}{match[3]}", match[0])
 
     @staticmethod
     def fragment(name):

@@ -322,8 +322,8 @@ class Rewriter(Converter):
     def markdown_image(self, match):
         return match[0] if match[1] or match[3] is None else self.media_path(match, 3)
 
-    def html_src(self, match):
-        return self.media_path(match, 6)
+    def html_src(self, match, tag):
+        return self.media_path(match, 4)
 
     def media_path(self, match, group):
         """Image or raw HTML media as written, only its path following the move."""
