@@ -151,7 +151,7 @@ docs = { path = "~/src/app/docs", title = "App", exclude = ["drafts"] }
 ```
 
 - `site build` builds every vault into `<out>/<name>/index.html`, the files its pages reference copied
-  into `<out>/<name>/files/` as `--attachments copy` does unless its options say otherwise,
+  into `<out>/<name>/files/` as `--attachments copy` does unless its options or its `uwiki.toml` say otherwise,
   its `uwiki.toml` giving defaults, `[build]` and then the vault's own table overriding them,
   and writes `<out>/index.html`; a vault whose folder is missing is skipped with a warning and exit code 1
 - any static server serves it as it is: `/<name>` redirects to `/<name>/`; a page `<out>/<name>.html`

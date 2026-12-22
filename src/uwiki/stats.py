@@ -77,7 +77,7 @@ class Stats:
     @staticmethod
     def image(scanner, source, text):
         """Whether wiki link text names an image, not a page."""
-        file = scanner.attachment(text.partition("|")[0].strip(), source.path)
+        file = Converter.find_attachment(scanner, text, source.path)
         return (
             file is not None
             and kind(file) == "image"

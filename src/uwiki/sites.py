@@ -130,9 +130,8 @@ class Site:
 
     @staticmethod
     def options(vault):
-        """Build options of a vault: attachments copied beside its page unless it says otherwise, a relative `up`
-        from the site's root, as the page is a folder down."""
-        options = {"attachments": "copy", **vault.options}
+        """Build options of a vault: a relative `up` is from the site's root, as the page is a folder down."""
+        options = dict(vault.options)
         up = options.get("up")
         if isinstance(up, str) and up and not re.match(r"^(?:[a-z][a-z0-9+.-]*:|/|#|\?)", up, re.IGNORECASE):
             options["up"] = "../" + up.removeprefix("./")

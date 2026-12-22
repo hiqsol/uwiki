@@ -170,9 +170,7 @@ class CheckConverter(Converter):
         name, heading, item, _ = self.parse_target(text)
         target = self.scanner.resolve(name, self.source.path) if name else self.source
         if target is None:
-            if heading and self.attachment(text):
-                return  # doc.pdf#page=3
-            if heading or item or not self.attachment(text):
+            if not self.attachment(text):
                 self.report(self.line, f"{self.unresolved(name)}: [[{name}]]")
             return
         node = target.source

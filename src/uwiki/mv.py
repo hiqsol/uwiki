@@ -135,7 +135,7 @@ class Move:
             return None
         attachment = self.old.attachment(name, old_source)
         page = self.old.resolve(name, old_source)
-        if attachment and (embed or page is None and not heading):
+        if attachment and (embed or page is None):
             kind, expected = "file", self.full(self.moved(self.rel(attachment)))
             path = self.moved(self.rel(attachment))
         elif page is not None:
@@ -318,6 +318,20 @@ class Rewriter(Converter):
         start = match.start(3) - match.start()
         between = match[0][1 + len(match[2]) : start]
         return f"[{text or match[2]}{between}{new or match[3]}{match[0][start + len(match[3]) :]}"
+
+    def markdown_image(self, match):
+        return match[0] if match[1] or match[3] is None else self.media_path(match, 3)
+
+    def html_src(self, match):
+        return self.media_path(match, 6)
+
+    def media_path(self, match, group):
+        """Image or raw HTML media as written, only its path following the move."""
+        new = self.move.markdown(match[group], self.old_rel, self.new_rel)
+        if new is None:
+            new = match[group]
+        start, end = (n - match.start() for n in match.span(group))
+        return self.mark_media(match[0][:start] + new + match[0][end:], match[0])
 
     def code_mention(self, code, ticks):
         new = self.move.mention(code[len(ticks) : -len(ticks)], self.old_rel, self.new_rel)

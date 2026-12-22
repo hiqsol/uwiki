@@ -3425,6 +3425,49 @@ class AttachmentsTest(unittest.TestCase):
         self.assertTrue(shown("warning: file over 100B: img/red.png"))
         self.assertEqual(res.returncode, 1)
 
+    def test_wiki_links_to_a_place_in_a_file(self):
+        write(
+            os.path.join(self.vault, "index.md"),
+            "# Wiki\n\n[[manual.pdf#page=3|Page three]] [[manual.pdf#page=2]]\n\n[[Nope#page=2]]\n",
+        )
+        html = self.build("--attachments", "copy")
+        self.assertIn('<a href="files/docs/manual.pdf#page=3">Page three</a>', html)
+        self.assertIn('<a href="files/docs/manual.pdf#page=2">manual.pdf</a>', html)
+        res = run("check", self.vault)
+        self.assertEqual(res.stdout.splitlines(), [f"{self.vault}/index.md:5: unresolved link: [[Nope]]"])
+        uses = run("ls", self.vault, "--uses").stdout
+        self.assertIn(f"1\t{self.vault}/docs/manual.pdf", uses.splitlines())
+        res = run("mv", "docs/manual.pdf", "docs/guide.pdf", cwd=self.vault)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(
+            "[[guide.pdf#page=3|Page three]] [[guide.pdf#page=2]]", read(os.path.join(self.vault, "index.md"))
+        )
+
+    def test_mv_keeps_image_syntax(self):
+        text = (
+            '# Sub\n\n## Logo ![r](%(up)simg/red.png "T")\n\n[![r](<%(up)simg/red.png>)](%(up)sindex.md) '
+            '<img src="%(up)simg/logo.svg" width="10"> ![web](https://example.com/a.png)\n\n'
+            "`![r](../img/red.png)` ![[red.png|20]]\n"
+        )
+        write(os.path.join(self.vault, "sub", "Sub.md"), text % {"up": "../"})
+        self.assertEqual(run("mv", "sub/Sub.md", "Top.md", cwd=self.vault).returncode, 0)
+        moved = text % {"up": ""}
+        self.assertEqual(read(os.path.join(self.vault, "Top.md")), moved)
+        self.assertEqual(run("mv", "img/red.png", "img/blue.png", cwd=self.vault).returncode, 0)
+        lines = read(os.path.join(self.vault, "Top.md")).splitlines()
+        self.assertEqual(lines[2], '## Logo ![r](img/blue.png "T")')
+        self.assertIn("[![r](<img/blue.png>)](index.md)", lines[4])
+        self.assertIn("![[blue.png|20]]", lines[6])
+
+    def test_stats_count_images_with_a_fragment(self):
+        write(
+            os.path.join(self.vault, "index.md"),
+            "![[red.png#gh-dark-mode-only]] ![[red.png|20]] ![[manual.pdf#page=3]]\n\n"
+            "| a |\n|---|\n| ![[red.png\\|20]] |\n",
+        )
+        page = json.loads(run("stats", os.path.join(self.vault, "index.md"), "--json").stdout)["pages"][0]
+        self.assertEqual((page["images"], page["links"]), (3, 1))
+
     def test_links_are_converted_once(self):
         write(os.path.join(self.vault, "sub", "pack.zip"), b"zip", "wb")
         write(
@@ -3533,6 +3576,18 @@ class SiteAttachmentsTest(unittest.TestCase):
         self.assertEqual(run("site", "build", self.site).returncode, 0)
         self.assertEqual(os.listdir(os.path.join(self.pages, "alpha")), ["notes.txt"])
         self.assertFalse(os.path.exists(old))
+
+    def test_vault_config_says_where_attachments_go(self):
+        write(os.path.join(self.tmp.name, "a", "uwiki.toml"), '[build]\nattachments = "embed"\n')
+        self.assertEqual(run("site", "build", self.site).returncode, 0)
+        page = os.path.join(self.pages, "alpha", "index.html")
+        self.assertIn('<img data-asset="1"', read(page))
+        self.assertFalse(os.path.exists(os.path.join(self.pages, "alpha", "files")))
+        write(
+            os.path.join(self.site, "site.toml"), '[vaults]\nalpha = { path = "../a", attachments = "copy" }\n'
+        )  # the site's options go before
+        self.assertEqual(run("site", "build", self.site).returncode, 0)
+        self.assertIn('<img src="files/pic.png"', read(page))
 
     def test_served_by_a_plain_static_server(self):
         from urllib.request import urlopen

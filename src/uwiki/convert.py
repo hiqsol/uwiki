@@ -597,11 +597,16 @@ class Converter:
         return self.link(match[2])
 
     def attachment(self, text):
-        """Attachment a wiki link names, `doc.pdf#page=3` too, None if none."""
+        """Attachment a wiki link of the page names, None if none."""
+        return self.find_attachment(self.scanner, text, self.source.path)
+
+    @staticmethod
+    def find_attachment(scanner, text, source):
+        """Attachment wiki link text names, `doc.pdf#page=3|Doc` too, None if none."""
         name = text.partition("|")[0].removesuffix("\\").strip()
-        found = self.scanner.attachment(name, self.source.path)
+        found = scanner.attachment(name, source)
         if found is None and "#" in name:
-            found = self.scanner.attachment(name.partition("#")[0].strip(), self.source.path)
+            found = scanner.attachment(name.partition("#")[0].strip(), source)
         return found
 
     @staticmethod
@@ -688,7 +693,7 @@ class Converter:
         name, heading, item, description = self.parse_target(text)
         if name:
             target, aliased = self.scanner.lookup(name, self.source.path)
-            if not target and not heading and self.attachment(text):
+            if not target and self.attachment(text):
                 return self.attachment_link(text)
             if not checked:
                 self.check_scope(target, f"[[{text}]]")

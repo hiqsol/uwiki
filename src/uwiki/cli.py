@@ -109,10 +109,11 @@ SITE_SETS = {"output", "html", "md"}  # the site writes <out>/<name>.html
 
 
 def vault_build(name, path, output, options):
-    """Build of a vault of a site as `uwiki build path -o output` makes it, the vault config giving defaults,
-    the options of the site given as on the command line; with the option defaults the config gives,
+    """Build of a vault of a site as `uwiki build path -o output` makes it, attachments copied beside its page
+    unless the config or options say otherwise, the vault config giving defaults, the options of the site given as on the command line; with the option defaults the config gives,
     for watching to restart on their change."""
     top = parser()
+    top.commands["build"].set_defaults(attachments="copy")
     argv = ["build", path, "-o", output, *site_argv(top.commands["build"], name, options)]
     args = top.parse_args(argv)
     defaults = config_defaults(top, args)
