@@ -1,14 +1,17 @@
 """What uwiki reads from and does to attachment files, standard library only: kinds by extension,
-image sizes from file headers, data URIs, SVG without scripts, JPEG and PNG without metadata, Git LFS pointers."""
+image sizes from file headers, data URIs, SVG without scripts, JPEG and PNG without metadata, Git LFS pointers;
+and files written whole or not at all."""
 
 import base64
+import contextlib
+import functools
+import os
 import re
 import struct
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import quote
 
-IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".avif", ".ico"})
 VIDEO_EXTS = frozenset({".mp4", ".webm", ".ogv", ".mov", ".m4v"})
 AUDIO_EXTS = frozenset({".mp3", ".wav", ".ogg", ".oga", ".m4a", ".flac", ".opus", ".aac"})
 PDF_EXTS = frozenset({".pdf"})
@@ -23,6 +26,7 @@ TYPES = {
     ".avif": "image/avif",
     ".ico": "image/x-icon",
 }
+IMAGE_EXTS = frozenset(TYPES)
 LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"
 
 
@@ -49,6 +53,27 @@ def is_lfs_pointer(path):
         return False
 
 
+@contextlib.contextmanager
+def replacing(file, mtime_ns=None, mode=None):
+    """Binary file to write the contents of file into: written beside, then renamed over it, so a reader never
+    gets half of it; mtime and mode as given."""
+    folder, name = os.path.split(file)
+    os.makedirs(folder, exist_ok=True)
+    tmp = os.path.join(folder, f".{name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "wb") as f:
+            yield f
+        if mode is not None:
+            os.chmod(tmp, mode)
+        if mtime_ns is not None:
+            os.utime(tmp, ns=(mtime_ns, mtime_ns))
+        os.replace(tmp, file)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
 def data_uri(path, data):
     """Data URI of file contents: SVG URL-encoded, as it stays about its own size, others base64."""
     ext = Path(path).suffix.lower()
@@ -64,10 +89,26 @@ def data_uri(path, data):
 
 def image_size(path, data=None):
     """Width and height of an image as a browser shows it, None when its header does not tell."""
+    if data is not None:
+        return header_size(path, data)
+    st = os.stat(path)
+    return file_size(path, st.st_size, st.st_mtime_ns)
+
+
+@functools.lru_cache(maxsize=4096)
+def file_size(path, size, mtime_ns):
+    """Image size of a file, read once while it stays the same, as every pass of a build asks for it."""
+    with open(path, "rb") as f:
+        found = header_size(path, f.read(1 << 16))
+        if found is None and size > 1 << 16:
+            f.seek(0)
+            found = header_size(path, f.read(1 << 20))
+    return found
+
+
+def header_size(path, data):
+    """Image size the start of a file tells."""
     try:
-        if data is None:
-            with open(path, "rb") as f:
-                data = f.read(1 << 20 if Path(path).suffix.lower() != ".svg" else 1 << 22)
         if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
             return struct.unpack(">II", data[16:24])
         if data[:6] in (b"GIF87a", b"GIF89a"):
@@ -88,7 +129,7 @@ def image_size(path, data=None):
 
 def jpeg_size(data):
     """Size of the first frame, turned as its EXIF orientation turns it."""
-    i, orientation, size = 2, 1, None
+    i, orientation = 2, 1
     while i + 4 <= len(data):
         if data[i] != 0xFF:
             return None
@@ -101,12 +142,9 @@ def jpeg_size(data):
             orientation = exif_orientation(data[i + 10 : i + 2 + length]) or 1
         if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
             h, w = struct.unpack(">HH", data[i + 5 : i + 9])
-            size = (w, h)
-            break
+            return (h, w) if orientation >= 5 else (w, h)
         i += 2 + length
-    if size and orientation >= 5:
-        size = size[1], size[0]
-    return size
+    return None
 
 
 def exif_orientation(tiff):
@@ -171,8 +209,8 @@ def svg_size(data):
 
 
 SVG_NS = "http://www.w3.org/2000/svg"
-XLINK = "{http://www.w3.org/1999/xlink}href"
 UNSAFE_TAGS = {"script", "foreignobject", "iframe", "embed", "object", "handler", "listener"}
+URL_ATTRS = {"href", "from", "to", "values"}  # animations set href by the others
 UNSAFE_URL = re.compile(r"^\s*(?:javascript|vbscript|data:text/html)", re.IGNORECASE)
 
 
@@ -201,12 +239,7 @@ def sanitize_svg(data):
                 clean(child)
         for name in list(el.attrib):
             value = el.attrib[name]
-            if (
-                local(name).startswith("on")
-                or (local(name) == "href" and UNSAFE_URL.match(value))
-                or local(name) in ("from", "to", "values")
-                and UNSAFE_URL.match(value)
-            ):
+            if local(name).startswith("on") or local(name) in URL_ATTRS and UNSAFE_URL.match(value):
                 del el.attrib[name]
 
     clean(root)
@@ -244,12 +277,7 @@ def strip_jpeg(data):
         if marker == 0xE1:
             if segment[4:10] == b"Exif\0\0":
                 orientation = exif_orientation(segment[10:]) or orientation
-        elif (
-            marker not in (0xED, 0xFE)
-            and not 0xE2 <= marker <= 0xEF
-            or marker == 0xE2
-            and b"ICC_PROFILE" in segment[:20]
-        ):
+        elif not (0xE2 <= marker <= 0xEF or marker == 0xFE) or marker == 0xE2 and b"ICC_PROFILE" in segment[:20]:
             out.append(segment)  # APP13 IPTC, comments and other application data go; the color profile stays
         i += 2 + length
     if orientation and orientation != 1:

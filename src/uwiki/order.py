@@ -1,17 +1,21 @@
 """Links between pages and reading order of pages in a folder, one for build, llms and the sidebar."""
 
+import os
+
 from .convert import Converter
 from .refs import Refs
 from .vault import read_front
 
 
 class LinkCollector(Converter):
-    """Reads page like renderer does, notes its links, embeds and refs in order: target and heading."""
+    """Reads page like renderer does, notes its links, embeds and refs in order: target and heading;
+    and the attachments it references."""
 
     def __init__(self, page, scanner):
         super().__init__(page, scanner)
         self.mode = "md"
         self.found = []  # (target, heading, line, ref): ref as written for a ref, else ''
+        self.files = set()  # full paths of attachments
 
     def local_href(self, href, line=None):
         if self.is_local(href):
@@ -28,6 +32,10 @@ class LinkCollector(Converter):
             heading = self.title_section(target, heading)
         self.note(target, " › ".join(filter(None, [heading, item])))
         return super().link(text, checked)
+
+    def file_src(self, path, image=False):
+        self.files.add(os.path.abspath(path))
+        return super().file_src(path, image)
 
     def embed_note(self, text):
         self.link(text)
@@ -64,12 +72,19 @@ class Links:
 
     def __init__(self, scanner):
         self.scanner = scanner
-        self.cache = {}
+        self.cache = {}  # node: collector that read it
         self._reach = None
 
     def of(self, node):
         """Links of page or folder page in order, as (target, heading, line, ref), headings found or None if missing,
         ref the ref a ref link is, '' for other links."""
+        return self.read(node).found
+
+    def files(self, node):
+        """Full paths of attachments the page references, by wiki name, markdown path or raw HTML source."""
+        return self.read(node).files
+
+    def read(self, node):
         if node not in self.cache:
             collector = LinkCollector(node, self.scanner)
             try:
@@ -77,7 +92,7 @@ class Links:
                 collector.front_refs()  # after the text's links: reading order follows the text
             except ValueError:
                 pass
-            self.cache[node] = collector.found
+            self.cache[node] = collector
         return self.cache[node]
 
     def targets(self, node):

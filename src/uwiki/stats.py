@@ -2,10 +2,10 @@
 
 import os
 import re
-from pathlib import Path
 
 from .attachments import show_size
 from .convert import Converter
+from .files import kind
 from .order import Links
 from .uses import Uses
 from .vault import Filter, Vaults, read_parts
@@ -36,7 +36,7 @@ class Stats:
             for target, *_ in self.links[scanner].of(page):
                 if target.source and target.source is not page.source:
                     self.incoming[target.source.fullpath] = self.incoming.get(target.source.fullpath, 0) + 1
-        self.files = Uses(self.vaults).collect().files()
+        self.files = Uses(self.vaults, self.links).collect().files()
         orphans = {page.source.fullpath for links in self.links.values() for page in links.orphans() if page.source}
         for page in self.pages:
             page["incoming"] = self.incoming.get(page["file"], 0)
@@ -80,7 +80,7 @@ class Stats:
         file = scanner.attachment(text.partition("|")[0].strip(), source.path)
         return (
             file is not None
-            and Path(file).suffix.lower() in Converter.IMAGE_EXTS
+            and kind(file) == "image"
             and not scanner.resolve(Converter.parse_target(text)[0], source.path)
         )
 

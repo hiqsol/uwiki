@@ -11,7 +11,7 @@ import time
 import tomllib
 from dataclasses import dataclass, field
 
-from .attachments import Attachments, folder_name
+from .attachments import Copies, folder_name
 from .build import GENERATOR, Builder, UsageError, is_built_html, read_asset, write_atomic
 from .config import ConfigError
 from .watch import Watcher, Watchers, try_restart
@@ -179,7 +179,7 @@ class Site:
         folder = os.path.join(self.out, name)
         if os.path.islink(folder) or not os.path.isdir(folder):
             return
-        Attachments(folder, folder, folder_name(PAGE)).retire()
+        Copies(os.path.join(folder, folder_name(PAGE))).retire()
         with contextlib.suppress(OSError):
             os.rmdir(folder)
 

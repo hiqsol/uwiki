@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import time
 import urllib.error
 import urllib.request
@@ -14,12 +15,12 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 from . import files
+from .vault import COPIES_MANIFEST
 
 MODES = ("link", "copy", "embed")
 EMBED_MAX = 1 << 20  # embed mode inlines images up to this size unless --embed-max says otherwise
 DOWNLOAD_MAX = 20 << 20
 DOWNLOAD_TTL = 24 * 3600  # a cached remote file is asked for again after this many seconds
-MANIFEST = ".uwiki-files.json"
 REMOTE = "_remote"  # folder of downloaded files among copies
 SIZE = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([kmg]?)(?:i?b)?\s*", re.IGNORECASE)
 
@@ -126,11 +127,8 @@ class Remote:
                     return cached, f"download over {show_size(self.max_size)}, not taken: {url}"
                 ext = self.extension(url, r.headers.get("Content-Type", ""))
                 name = key + ext
-                os.makedirs(self.folder, exist_ok=True)
-                tmp = os.path.join(self.folder, f".{name}.{os.getpid()}.tmp")
-                with open(tmp, "wb") as f:
+                with files.replacing(os.path.join(self.folder, name)) as f:
                     f.write(data)
-                os.replace(tmp, os.path.join(self.folder, name))
                 meta = {
                     "url": url,
                     "file": name,
@@ -139,9 +137,7 @@ class Remote:
                 }
                 cached = os.path.join(self.folder, name)
         except urllib.error.HTTPError as e:
-            if e.code == 304 and cached:
-                pass
-            else:
+            if e.code != 304 or not cached:
                 return cached, f"download failed, {e.code}{', cached copy taken' if cached else ''}: {url}"
         except (OSError, ValueError) as e:
             reason = getattr(e, "reason", e)
@@ -154,7 +150,7 @@ class Remote:
     @staticmethod
     def extension(url, content_type):
         ext = Path(urlsplit(url).path).suffix.lower()
-        if ext in files.TYPES or ext in files.VIDEO_EXTS or ext in files.AUDIO_EXTS or ext in files.PDF_EXTS:
+        if files.kind(urlsplit(url).path) != "file":
             return ext
         mime = content_type.split(";")[0].strip().lower()
         return next((e for e, t in files.TYPES.items() if t == mime and e != ".jpeg"), ext if len(ext) <= 6 else "")
@@ -169,51 +165,124 @@ class Remote:
         return name if name.lower().endswith(ext.lower()) else name + ext
 
 
+class Copies:
+    """A folder of copies of attachments, with a manifest of the files uwiki put there: only these are its to
+    replace and remove."""
+
+    def __init__(self, folder):
+        self.folder = os.path.abspath(folder)
+        self._manifest = None
+
+    @property
+    def name(self):
+        return os.path.basename(self.folder)
+
+    def manifest(self):
+        """What the last build copied: {files: {copy: entry}, hashes: {...}}; {} if none."""
+        if self._manifest is None:
+            self._manifest = {}
+            with contextlib.suppress(OSError, ValueError):
+                with open(os.path.join(self.folder, COPIES_MANIFEST), encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict) and data.get("generator") == "uwiki":
+                    self._manifest = data
+        return self._manifest
+
+    def files(self):
+        return self.manifest().get("files", {})
+
+    def hashes(self):
+        return self.manifest().get("hashes", {})
+
+    def validate(self):
+        """FilesError when the folder is there but not one uwiki made, nor empty."""
+        folder = self.folder
+        if os.path.lexists(folder) and not os.path.isdir(folder):
+            raise FilesError(f"build output would overwrite an existing file: {folder}")
+        if os.path.isdir(folder) and os.listdir(folder) and not self.manifest():
+            raise FilesError(f"build would copy attachments into a folder uwiki did not make: {folder}")
+
+    def sync(self, entries, write, hashes=None):
+        """Makes the folder hold entries, {copy: entry}: `write(copy, target)` puts the ones not there yet or
+        changed, copies not among them are removed, the folder too when nothing is left. Files uwiki did not
+        copy are kept; returns the copies left out for one in their place."""
+        old, new, kept = self.files(), {}, []
+        for dest, entry in sorted(entries.items()):
+            target = self.path(dest)
+            if old.get(dest) != entry or not os.path.isfile(target):
+                if os.path.lexists(target) and dest not in old:
+                    kept.append(dest)
+                    continue
+                write(dest, target)
+            new[dest] = entry
+        for dest in set(old) - set(new):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(self.path(dest))
+            prune(os.path.dirname(self.path(dest)), self.folder)
+        manifest = os.path.join(self.folder, COPIES_MANIFEST)
+        self._manifest = None
+        if new:
+            data = {"generator": "uwiki", "files": new}
+            if hashes:
+                data["hashes"] = hashes
+            with files.replacing(manifest) as f:
+                f.write(json.dumps(data, indent=1, sort_keys=True).encode())
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(manifest)
+            with contextlib.suppress(OSError):
+                os.rmdir(self.folder)
+        return kept
+
+    def path(self, dest):
+        return os.path.join(self.folder, *dest.split("/"))
+
+    def retire(self):
+        """Removes every copy, the manifest and the folder when nothing else is left."""
+        self.sync({}, None)
+
+
 class Attachments:
     """Attachments a build references, by absolute path, and the URL pages give each.
 
     `src(path)` registers a reference and tells where it points: under `base` when a server serves vault files,
-    a path from the output to the vault file in link mode, into the folder of copies in copy mode or under
-    `files_url` named by content hash; an image up to the embed limit as `asset:ID`, its data URI kept once
-    in `assets`. `write()` copies what copy mode points at, updates the manifest and removes copies of files
-    no longer referenced.
+    into the folder of `copies` or under `files_url` named by content hash, without copies a path from the
+    output to the vault file; an image up to the embed limit as `asset:ID`, its data URI kept once in `assets`.
+    `write()` brings the folder of copies up to date.
     """
 
-    def __init__(self, root, outdir, folder="files", options=None, base="", remote=None):
+    def __init__(self, root, outdir, options, copies=None, base="", remote=None):
         self.root = os.path.abspath(root)
         self.outdir = os.path.abspath(outdir)
-        self.folder = folder
-        self.options = options or FileOptions()
+        self.options = options
+        self.copies = copies  # folder to copy into, None when files are linked or served
         self.base = base
         self.remote_cache = remote
-        self.used = {}  # path: references
-        self.copies = {}  # path: its copy's path in the folder
+        self.used = {}  # path among copies and served files: referenced file
+        self.copied = {}  # path: its copy's path in the folder
         self.assets = {}  # id: data URI
         self.asset_ids = {}  # path: id
         self.names = {}  # path outside the vault, as a downloaded one: its path among copies and served files
         self.urls = {}  # downloaded path: url
         self.warnings = []
         self._prepared = {}
-        self._manifest = None
 
     # where pages point
 
     def src(self, path, image=False):
         """URL a page gives for the file at path, `asset:ID` for an image going into the HTML."""
         path = os.path.abspath(path)
-        self.used[path] = self.used.get(path, 0) + 1
+        self.used[self.rel(path)] = path
         if image and self.embeds(path):
             return "asset:" + self.asset(path)
         if self.base:
             return self.base + quote(self.rel(path))
-        if not self.options.copy:
-            return self.linked(path)
-        dest = self.copy_of(path)
+        dest = self.copy_of(path) if self.copies else None
         if dest is None:
             return self.linked(path)
         if self.options.files_url:
             return self.options.files_url.rstrip("/") + "/" + quote(dest)
-        return quote(f"{self.folder}/{dest}")
+        return quote(f"{self.copies.name}/{dest}")
 
     def linked(self, path):
         if path in self.urls:
@@ -242,21 +311,26 @@ class Attachments:
             self.assets[id] = files.data_uri(path, self.prepared(path, copy=False))
         return self.asset_ids[path]
 
-    def size(self, path):
-        """Width and height of an image, from its header."""
-        return files.image_size(path)
-
     def copy_of(self, path):
         """Path of the copy of path in the folder of copies, None for an SVG that cannot be made safe."""
-        if path in self.copies:
-            return self.copies[path]
+        if path in self.copied:
+            return self.copied[path]
         rel = self.rel(path)
-        if Path(path).suffix.lower() == ".svg" and self.prepared(path) is None:
+        if self.is_svg(path) and not self.was_copied(path) and self.prepared(path) is None:
             self.warnings.append(f"{rel}: SVG that does not parse is not copied, linked as it is")
             return None
         dest = f"{self.digest(path)}/{Path(rel).name}" if self.options.files_url else rel
-        self.copies[path] = dest
+        self.copied[path] = dest
         return dest
+
+    @staticmethod
+    def is_svg(path):
+        return Path(path).suffix.lower() == ".svg"
+
+    def was_copied(self, path):
+        """Whether the last build copied the file as it is now, so an SVG is known to be safe to."""
+        entry = self.entry(path)
+        return self.copies.files().get(entry["source"]) == entry or self.hash_key(entry) in self.copies.hashes()
 
     def prepared(self, path, copy=True):
         """Bytes of a file as published: without metadata if asked, an SVG copy sanitized; None when an SVG
@@ -267,21 +341,28 @@ class Attachments:
                 data = f.read()
             if self.options.strip_metadata:
                 data = files.strip_metadata(path, data)
-            if copy and Path(path).suffix.lower() == ".svg":
+            if copy and self.is_svg(path):
                 data = files.sanitize_svg(data)
             self._prepared[key] = data
         return self._prepared[key]
 
+    def copied_as_is(self, path):
+        """Whether a copy has the bytes of the file, so it need not be read into memory."""
+        return not self.options.strip_metadata and not self.is_svg(path)
+
     def digest(self, path):
         """Content hash naming the copy, kept in the manifest by size and mtime of the source."""
-        entry = self.entry(path)
-        old = self.manifest().get("hashes", {}).get(self.hash_key(path, entry))
+        old = self.copies.hashes().get(self.hash_key(self.entry(path)))
         if old:
             return old
+        if self.copied_as_is(path):
+            with open(path, "rb") as f:
+                return hashlib.file_digest(f, "sha256").hexdigest()[:16]
         return hashlib.sha256(self.prepared(path)).hexdigest()[:16]
 
-    def hash_key(self, path, entry):
-        return f"{self.rel(path)}:{entry['size']}:{entry['mtime']}:{entry['options']}"
+    @staticmethod
+    def hash_key(entry):
+        return f"{entry['source']}:{entry['size']}:{entry['mtime']}:{entry['options']}"
 
     def entry(self, path):
         st = os.stat(path)
@@ -306,108 +387,27 @@ class Attachments:
 
     def served(self, rel):
         """File a server serves at a path under its base: a referenced attachment only."""
-        for path in self.used:
-            if self.rel(path) == rel:
-                return path
-        return None
-
-    # the folder of copies
-
-    @property
-    def folder_path(self):
-        return os.path.join(self.outdir, self.folder)
-
-    def manifest(self):
-        """What the last build copied: {files: {copy: entry}, hashes: {...}}; {} if none."""
-        if self._manifest is None:
-            self._manifest = {}
-            with contextlib.suppress(OSError, ValueError):
-                with open(os.path.join(self.folder_path, MANIFEST), encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict) and data.get("generator") == "uwiki":
-                    self._manifest = data
-        return self._manifest
-
-    def validate(self):
-        """FilesError when the folder of copies is there but not one uwiki made, nor empty."""
-        if not self.options.copy or self.base:
-            return
-        folder = self.folder_path
-        if os.path.lexists(folder) and not os.path.isdir(folder):
-            raise FilesError(f"build output would overwrite an existing file: {folder}")
-        if os.path.isdir(folder) and os.listdir(folder) and not self.manifest():
-            raise FilesError(f"build would copy attachments into a folder uwiki did not make: {folder}")
+        return self.used.get(rel)
 
     def write(self):
-        """Copies referenced files not copied yet or changed, removes copies of files no longer referenced,
-        keeps files uwiki did not copy; writes the manifest."""
-        if not self.options.copy or self.base:
-            return
-        self.validate()
-        folder = self.folder_path
-        old = self.manifest().get("files", {})
-        new, hashes = {}, {}
-        for path, dest in sorted(self.copies.items(), key=lambda item: item[1]):
-            target = os.path.join(folder, *dest.split("/"))
-            entry = self.entry(path)
+        """Copies referenced files not copied yet or changed, removes copies of files no longer referenced."""
+        if self.copies:
+            sources = {dest: path for path, dest in self.copied.items()}
+            entries = {dest: self.entry(path) for dest, path in sources.items()}
+            hashes = {}
             if self.options.files_url:
-                hashes[self.hash_key(path, entry)] = dest.split("/")[0]
-            if old.get(dest) == entry and os.path.isfile(target):
-                new[dest] = entry
-                continue
-            if os.path.lexists(target) and dest not in old:
-                self.warnings.append(f"{self.folder}/{dest}: file uwiki did not copy is kept, not replaced")
-                continue
-            write_bytes(target, self.prepared(path), entry["mtime"])
-            new[dest] = entry
-        for dest in set(old) - set(new):
-            target = os.path.join(folder, *dest.split("/"))
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(target)
-            prune(os.path.dirname(target), folder)
-        manifest = os.path.join(folder, MANIFEST)
-        if new:
-            data = {"generator": "uwiki", "files": new}
-            if hashes:
-                data["hashes"] = hashes
-            write_bytes(manifest, json.dumps(data, indent=1, sort_keys=True).encode())
-        elif os.path.isdir(folder):
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(manifest)
-            with contextlib.suppress(OSError):
-                os.rmdir(folder)
-        self._manifest = None
+                hashes = {self.hash_key(self.entry(path)): dest.split("/")[0] for path, dest in self.copied.items()}
+            for dest in self.copies.sync(entries, lambda dest, target: self.copy(sources[dest], target), hashes):
+                self.warnings.append(f"{self.copies.name}/{dest}: file uwiki did not copy is kept, not replaced")
+        self._prepared.clear()  # a watch keeps the attachments of the last build
 
-    def retire(self):
-        """Removes every copy the manifest lists, the manifest and the folder when nothing else is left."""
-        old = self.manifest().get("files", {})
-        folder = self.folder_path
-        for dest in old:
-            target = os.path.join(folder, *dest.split("/"))
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(target)
-            prune(os.path.dirname(target), folder)
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(os.path.join(folder, MANIFEST))
-        with contextlib.suppress(OSError):
-            os.rmdir(folder)
-
-
-def write_bytes(file, data, mtime_ns=None):
-    """Writes beside, then renames over the file, so a server never serves half of it; mtime as given."""
-    folder, name = os.path.split(file)
-    os.makedirs(folder, exist_ok=True)
-    tmp = os.path.join(folder, f".{name}.{os.getpid()}.tmp")
-    try:
-        with open(tmp, "wb") as f:
-            f.write(data)
-        if mtime_ns is not None:
-            os.utime(tmp, ns=(mtime_ns, mtime_ns))
-        os.replace(tmp, file)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.remove(tmp)
-        raise
+    def copy(self, path, target):
+        with files.replacing(target, os.stat(path).st_mtime_ns) as f:
+            if self.copied_as_is(path):
+                with open(path, "rb") as source:
+                    shutil.copyfileobj(source, f, 1 << 20)
+            else:
+                f.write(self.prepared(path))
 
 
 def prune(folder, top):

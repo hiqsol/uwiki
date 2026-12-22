@@ -44,9 +44,15 @@ class Listing:
                 text = read_text(source.fullpath)[0]
             except ValueError:
                 continue
-            for _, line in Converter.prose(text):
-                res.update(map(self.trim, self.URL.findall(Converter.CODE.sub(" ", line))))
+            res.update(url for _, url in self.text_urls(text))
         return sorted(res)
+
+    @classmethod
+    def text_urls(cls, text):
+        """Line indexes and http and https links in text outside code."""
+        for i, line in Converter.prose(text):
+            for url in cls.URL.findall(Converter.CODE.sub(" ", line)):
+                yield i, cls.trim(url)
 
     def attachments(self):
         """Attachments as `pages<TAB>path`: how many pages reference each, 0 for the ones none does."""

@@ -28,6 +28,7 @@ class Converter:
         r"""(<(img|video|audio|source|track|iframe|embed)\b[^>]*?\s)(src|poster)(\s*=\s*)(["'])([^"'<>]*)\5""",
         re.IGNORECASE,
     )
+    MEDIA_MARK = re.compile("\0(\\d+)\0")
     SCHEME_MODES = MappingProxyType({"gh-dark-mode-only": "dark-only", "gh-light-mode-only": "light-only"})
     LINK_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*(<[^>\s]*>|\S+)")
     BLOCK_START = re.compile(r"^\s*(?:[-*+] |\d+[.)] |>|#{1,6}\s|```|~~~)")
@@ -40,7 +41,6 @@ class Converter:
         r"^[ \t]*(?:>[ \t]?)*(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?(?:#{1,6}[ \t]+)?"
         r"(?:\|[ \t]*)?"
     )
-    IMAGE_EXTS = files.IMAGE_EXTS
     FRONT_MATTER = FRONT_MATTER
 
     def __init__(self, page, scanner, outdir=".", stack=(), source=None, scope=None):
@@ -59,7 +59,7 @@ class Converter:
         self.item_lines = {}  # line number: (number path, sections whose first list it is in)
         self.problems = {}  # line number: [(message, warning)] check reports, marked in HTML at their line
         self.lines = []  # source line of every line process gave last, None for lines not of the page
-        self.plain_media = False  # media embeds left as written
+        self.media_marks = []  # (HTML, as written) of media the marks in text being converted stand for
 
     def read(self):
         node = self.page.source
@@ -335,15 +335,12 @@ class Converter:
 
     def heading(self, level, text):
         level = min(level - self.shift + self.page.depth + 1, 6)
-        written = text
-        text = self.links(text)
+        marked = self.mark_links(text)
+        text = self.place_media(marked)
         if self.embedded:
             return f"{'#' * level} {self.with_refs(text)}\n"
-        self.plain_media = True  # the anchor of a heading with an image does not hang on its file's path or size
-        try:
-            id = self.heading_id(self.links(written) if text != written else text)
-        finally:
-            self.plain_media = False
+        # the anchor of a heading with an image does not hang on its file's path or size
+        id = self.heading_id(self.place_media(marked, written=True))
         text = self.with_refs(text)
         if self.mode == "md":
             return f'<a id="{id}"></a>\n\n{"#" * level} {text}\n'
@@ -364,61 +361,83 @@ class Converter:
         return f"{page.anchor}--{cebabize(heading)}"
 
     def links(self, text):
-        text = self.outside_code(text, lambda part: self.HTML_SRC.sub(self.html_src, part))
-        text = self.MD_IMAGE.sub(self.markdown_image, text)
+        return self.place_media(self.mark_links(text))
+
+    def mark_links(self, text):
+        """Text with its links converted and marks in place of media, for no later pass to convert them again."""
+        self.media_marks = []
+        if "<" in text:
+            text = self.outside_code(text, lambda part: self.HTML_SRC.sub(self.html_src, part))
+        if "![" in text:
+            text = self.MD_IMAGE.sub(self.markdown_image, text)
         return self.outside_code(self.MD_LINK.sub(self.markdown_link, text), self.process_links)
+
+    def mark_media(self, converted, written):
+        self.media_marks.append((converted, written))
+        return f"\0{len(self.media_marks) - 1}\0"
+
+    def place_media(self, text, written=False):
+        """Text with the media its marks stand for, converted or as written."""
+        return self.MEDIA_MARK.sub(lambda m: self.media_marks[int(m[1])][written], text) if self.media_marks else text
 
     def line_of(self, match):
         return self.line + match.string.count("\n", 0, match.start())
 
     def markdown_image(self, match):
         """Image of a vault file or a downloaded remote one as the media it is, others as written."""
-        if match[1] or self.plain_media or match[0].startswith("[["):
+        if match[1] or match[0].startswith("[["):
             return match[0]  # code, or a wiki link: ![x](a.png) in it is part of its name
         href = match[3]
-        path = self.file_ref(href, self.line_of(match), image=True) or self.remote_file(href)
+        path = self.file_ref(href) or self.remote_file(href)
         if path is None:
             return match[0]
         fragment = unquote(href).partition("#")[2]
-        return self.media(path, match[2], alt=match[2], title=match[4] or match[5] or "", fragment=fragment)
+        media = self.media(path, match[2], alt=match[2], title=match[4] or match[5] or "", fragment=fragment)
+        return self.mark_media(media, match[0])
 
     def html_src(self, match):
         """`src` of raw HTML media pointing at a vault file as an embed of it does."""
-        if self.plain_media:
-            return match[0]
         value = match[6]
         image = match[2].lower() == "img" and match[3].lower() == "src"
-        path = self.file_ref(value, self.line_of(match), image=image)
-        if path is None and image:
-            path = self.remote_file(value)
+        path = self.file_ref(value) or (self.remote_file(value) if image else None)
         if path is None:
             return match[0]
         fragment = unquote(value).partition("#")[2]
         src = self.file_src(path, image=image)
         if src.startswith("asset:"):
-            return f"{match[1]}data-asset{match[4]}{match[5]}{src[6:]}{match[5]}"
-        src += f"#{quote(fragment, safe='=&')}" if fragment else ""
-        return f"{match[1]}{match[3]}{match[4]}{match[5]}{html.escape(src)}{match[5]}"
+            name, src = "data-asset", src[6:]
+        else:
+            name, src = match[3], html.escape(src + self.fragment(fragment))
+        attribute = f"{name}{match[4]}{match[5]}{src}{match[5]}"
+        return match[1] + self.mark_media(attribute, match[0][len(match[1]) :])
 
-    def file_ref(self, href, line=None, image=False):
+    @staticmethod
+    def fragment(name):
+        """URL fragment of name with its #, empty for none."""
+        return f"#{quote(name, safe='=&')}" if name else ""
+
+    @staticmethod
+    def href_path(href):
+        """Path of a relative link, without its query and fragment."""
+        return unquote(href).partition("#")[0].partition("?")[0]
+
+    def file_ref(self, href):
         """File in the vault a path relative to the page names, not a page; None for others."""
         if not self.is_local(href):
             return None
-        path = unquote(href).partition("#")[0].partition("?")[0]
+        path = self.href_path(href)
         return self.scanner.file_at(path, self.source.path) if path else None
 
     def remote_file(self, href):
         """Downloaded copy of a remote image when the build downloads them, else None."""
-        files = getattr(self.scope, "files", None)
-        if files is None or not href.startswith(("http://", "https://")):
+        if self.scope is None or not href.startswith(("http://", "https://")):
             return None
-        return files.remote(href) if files.options.download else None
+        return self.scope.files.remote(href)
 
     def file_src(self, path, image=False):
         """URL the page gives for an attachment: as the build's attachments say, else a path from the output."""
-        files = getattr(self.scope, "files", None)
-        if files is not None:
-            return files.src(path, image=image and self.mode == "html")
+        if self.scope is not None:
+            return self.scope.files.src(path, image=image and self.mode == "html")
         return quote(os.path.relpath(path, self.outdir).replace(os.sep, "/"))
 
     @property
@@ -474,7 +493,7 @@ class Converter:
             return match[0]  # code, or inside a wiki link: [[#Logo ![x](a.png)]]
         href = self.local_href(match[3], self.line_of(match))
         if href is None:
-            href = self.file_href(match[3], self.line_of(match))
+            href = self.file_href(match[3])
         return match[0] if href is None else f"[{match[2]}]({href})"
 
     def link_definition(self, match):
@@ -482,16 +501,13 @@ class Converter:
         written = match[1].strip("<>")
         href = self.local_href(written, self.line)
         if href is None:
-            href = self.file_href(written, self.line)
+            href = self.file_href(written)
         return match[0] if href is None else match[0][: match.start(1) - match.start()] + href
 
-    def file_href(self, written, line):
+    def file_href(self, written):
         """Where a markdown link to a vault file leads, its fragment kept, as `doc.pdf#page=3`; None for others."""
-        path = self.file_ref(written, line)
-        if path is None:
-            return None
-        fragment = unquote(written).partition("#")[2]
-        return self.file_src(path) + (f"#{quote(fragment, safe='=&')}" if fragment else "")
+        path = self.file_ref(written)
+        return None if path is None else self.file_src(path) + self.fragment(unquote(written).partition("#")[2])
 
     def local_href(self, href, line=None):
         """Anchor of vault page or heading relative link points at, None for other links."""
@@ -576,10 +592,8 @@ class Converter:
         return self.WIKILINK.sub(self.wikilink, text)
 
     def wikilink(self, match):
-        if match[1] and self.plain_media and self.attachment(match[2]):
-            return match[0]
         if match[1] and self.attachment(match[2]):
-            return self.embed_file(match[2])
+            return self.mark_media(self.embed_file(match[2]), match[0])
         return self.link(match[2])
 
     def attachment(self, text):
@@ -597,9 +611,7 @@ class Converter:
 
     def attachment_link(self, text):
         name, _, description = text.partition("|")
-        path = self.attachment(text)
-        fragment = self.file_fragment(text)
-        src = self.file_src(path) + (f"#{quote(fragment, safe='=&')}" if fragment else "")
+        src = self.file_src(self.attachment(text)) + self.fragment(self.file_fragment(text))
         return f"[{description.strip() or Path(name.partition('#')[0].strip()).name}]({src})"
 
     def embed_file(self, text):
@@ -637,10 +649,10 @@ class Converter:
         src = html.escape(self.file_src(path))
         if kind in ("video", "audio"):
             return f'<{kind} controls preload="metadata" src="{src}"{title}></{kind}>'
+        page = self.fragment(fragment)
         if kind == "pdf" and self.mode == "html":
-            page = f"#{html.escape(quote(fragment, safe='=&'))}" if fragment else ""
-            return f'<iframe class="pdf" src="{src}{page}" title="{html.escape(name)}" loading="lazy"></iframe>'
-        page = f"#{quote(fragment, safe='=&')}" if fragment else ""
+            src += html.escape(page)
+            return f'<iframe class="pdf" src="{src}" title="{html.escape(name)}" loading="lazy"></iframe>'
         return f"[{name}]({src}{page})"
 
     @staticmethod

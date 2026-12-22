@@ -12,10 +12,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import __version__
-from .attachments import Attachments, FileOptions, FilesError, Remote, folder_name
+from .attachments import Attachments, Copies, FileOptions, FilesError, Remote, folder_name
 from .check import Checker, CheckOptions
 from .config import Config, dumps
 from .convert import Converter
+from .files import replacing
 from .order import Links, Order
 from .refs import Refs
 from .source import Source
@@ -62,19 +63,11 @@ def write_atomic(file, text):
     """Writes a temporary file beside, then renames it over file, so a reader never gets half of it;
     through a symlink as writing would, keeping the mode the file had."""
     file = os.path.realpath(file)
-    folder, name = os.path.split(file)
-    os.makedirs(folder, exist_ok=True)
-    tmp = os.path.join(folder, f".{name}.{os.getpid()}.tmp")
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(text)
-        with contextlib.suppress(FileNotFoundError):
-            os.chmod(tmp, os.stat(file).st_mode & 0o7777)
-        os.replace(tmp, file)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.remove(tmp)
-        raise
+    mode = None
+    with contextlib.suppress(FileNotFoundError):
+        mode = os.stat(file).st_mode & 0o7777
+    with replacing(file, mode=mode) as f:
+        f.write(text.encode("utf-8"))
 
 
 def icon():
@@ -102,17 +95,13 @@ class Builder:
 
     SEP = " › "
 
-    def __init__(self, selection, outdir=".", options=None, build_id="", issues=None, settings=None, files=None):
+    def __init__(self, selection, files, options=None, build_id="", issues=None, settings=None):
         self.selection = selection
         self.settings = settings or {}  # build options as config and command line give them, help shows them
         self.scanner = selection.scanner
-        self.outdir = outdir
+        self.files = files  # attachments the pages reference and where they point at each
+        self.outdir = files.outdir
         self.options = options or BuildOptions()
-        self.attachment_base = self.options.attachment_base
-        # attachments the pages reference and where they point at each
-        self.files = files or Attachments(
-            self.scanner.path, outdir, options=self.options.files, base=self.attachment_base
-        )
         self.build_id = build_id
         self.problems = {}
         self.issues = issues or {}  # real path of page file: [(line, message, warning)] check reports
@@ -416,7 +405,8 @@ class Build:
         self.warnings = []
         self.build_id = ""
         self.files = None  # attachments of the last build
-        self.remote = None
+        download = self.options.files.download
+        self.remote = Remote(max_size=self.options.files.download_max) if download else None
 
     @classmethod
     def targets(cls, paths, output, title, html, md):
@@ -453,14 +443,6 @@ class Build:
         except ValueError as e:
             raise UsageError(str(e)) from e
         scanner = self.selection.scanner
-        copies = self.copies_folder()
-        if copies:  # copies of attachments are no attachments of the vault
-            inside = lambda path: path.startswith(copies + os.sep)
-            scanner.attachments = {
-                name: kept
-                for name, paths in scanner.attachments.items()
-                if (kept := [p for p in paths if not inside(p)])
-            }
         self.title = self.given_title or self.selection.index_title() or self.name
         scanner.root.default_title = self.title
         self.warnings = [os.path.join(self.selection.shown_root, w) for w in scanner.warnings]
@@ -493,12 +475,10 @@ class Build:
     def validate_outputs(self):
         """Refuses outputs sharing a file or replacing one not built by uwiki, a source page included,
         and copying attachments into a folder uwiki did not make."""
-        options = self.options.files
-        if options.copy and not self.options.attachment_base:
-            file = self.outputs.get("html") or next(iter(self.outputs.values()))
-            outdir = os.path.dirname(os.path.abspath(file))
+        copies = self.copies()
+        if copies:
             try:
-                Attachments(outdir, outdir, folder_name(file), options).validate()
+                copies.validate()
             except FilesError as e:
                 raise UsageError(str(e)) from e
         targets = set()
@@ -516,19 +496,22 @@ class Build:
         """Scans vault, renders and writes outputs; returns problems instead of writing if any."""
         self.validate_outputs()
         selection = self.scan()
-        outdir = os.path.dirname(os.path.abspath(next(iter(self.outputs.values()))))
         build_id = str(time.time_ns())
         issues = self.check(selection) if "html" in self.outputs else {}
-        files = self.attachments(selection, outdir)
-        builder = Builder(selection, outdir, self.options, build_id, issues, self.settings(selection), files)
+        files = Attachments(
+            selection.scanner.path,
+            os.path.dirname(self.main_output),
+            self.options.files,
+            self.copies(),
+            self.options.attachment_base,
+            self.remote,
+        )
+        builder = Builder(selection, files, self.options, build_id, issues, self.settings(selection))
         texts = {kind: builder.html(self.title) if kind == "html" else builder.md() for kind in self.outputs}
         if builder.problems:
             return list(builder.problems)
         self.validate_outputs()  # again: a file may have taken an output's place while rendering
-        try:
-            files.write()  # before the pages pointing at the copies
-        except FilesError as e:
-            raise UsageError(str(e)) from e
+        files.write()  # before the pages pointing at the copies
         for kind, file in self.outputs.items():
             write_atomic(file, texts[kind])
         self.build_id = build_id
@@ -536,21 +519,13 @@ class Build:
         self.warnings += files.warnings
         return []
 
-    def copies_folder(self):
-        """Absolute path of the folder attachments are copied into, None when they are not copied."""
+    @property
+    def main_output(self):
+        """Absolute path of the HTML, of the markdown if there is no HTML: attachments go beside it."""
+        return os.path.abspath(next(iter(self.outputs.values())))
+
+    def copies(self):
+        """Folder attachments are copied into, None when they are linked or served."""
         if not self.options.files.copy or self.options.attachment_base:
             return None
-        file = self.outputs.get("html") or next(iter(self.outputs.values()))
-        return os.path.join(os.path.dirname(os.path.abspath(file)), folder_name(file))
-
-    def attachments(self, selection, outdir):
-        """Attachments of a build into outdir, copies beside the HTML, or the markdown if no HTML."""
-        options = self.options.files
-        remote = Remote(max_size=options.download_max) if options.download else None
-        if remote is not None and self.remote is not None:
-            remote.memo = self.remote.memo  # a watch asks each URL once per run
-        self.remote = remote
-        file = self.outputs.get("html") or next(iter(self.outputs.values()))
-        return Attachments(
-            selection.scanner.path, outdir, folder_name(file), options, self.options.attachment_base, remote
-        )
+        return Copies(os.path.join(os.path.dirname(self.main_output), folder_name(self.main_output)))

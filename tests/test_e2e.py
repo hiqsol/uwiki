@@ -3348,6 +3348,7 @@ class AttachmentsTest(unittest.TestCase):
         html = read(os.path.join(out, "index.html"))
         self.assertNotIn("files/public", html)
         self.assertFalse(os.path.exists(os.path.join(out, "files", "public")))
+        self.assertNotIn("public/files", run("ls", self.vault, "--uses").stdout)
 
     def test_embed_images_once(self):
         html = self.build("--attachments", "embed")
@@ -3424,6 +3425,16 @@ class AttachmentsTest(unittest.TestCase):
         self.assertTrue(shown("warning: file over 100B: img/red.png"))
         self.assertEqual(res.returncode, 1)
 
+    def test_links_are_converted_once(self):
+        write(os.path.join(self.vault, "sub", "pack.zip"), b"zip", "wb")
+        write(
+            os.path.join(self.vault, "sub", "Sub.md"),
+            "# Sub\n\n## See [a](nope.md) ![x](../img/red.png)\n\n![pack](pack.zip)\n",
+        )
+        res = run("check", self.vault)
+        self.assertEqual(res.stdout.splitlines(), [f"{self.vault}/sub/Sub.md:3: unresolved link: nope.md"])
+        self.assertIn('<a href="files/sub/pack.zip">pack</a>', self.build("--attachments", "copy"))
+
     def test_ls_uses(self):
         res = run("ls", self.vault, "--uses")
         uses = dict(reversed(line.split("\t")) for line in res.stdout.splitlines())
@@ -3431,21 +3442,28 @@ class AttachmentsTest(unittest.TestCase):
         self.assertEqual(uses[os.path.join(self.vault, "unused.bin")], "0")
 
 
+def serve_folder(folder):
+    """Plain static server of a folder and its URL."""
+    from functools import partial
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+    class Quiet(SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=folder))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, f"http://127.0.0.1:{httpd.server_address[1]}"
+
+
 class RemoteTest(unittest.TestCase):
     """Remote images downloaded into a cache, and remote links checked, against a local server."""
 
     def setUp(self):
-        from functools import partial
-        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-
         self.tmp = tempfile.TemporaryDirectory()
         self.served = os.path.join(self.tmp.name, "served")
         write(os.path.join(self.served, "dot.png"), png(3, 3), "wb")
-        handler = partial(SimpleHTTPRequestHandler, directory=self.served)
-        handler.log_message = lambda *args: None
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.httpd, self.url = serve_folder(self.served)
         self.vault = os.path.join(self.tmp.name, "wiki")
         write(
             os.path.join(self.vault, "index.md"),
@@ -3517,17 +3535,11 @@ class SiteAttachmentsTest(unittest.TestCase):
         self.assertFalse(os.path.exists(old))
 
     def test_served_by_a_plain_static_server(self):
-        from functools import partial
-        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
         from urllib.request import urlopen
 
         self.assertEqual(run("site", "build", self.site).returncode, 0)
-        handler = partial(SimpleHTTPRequestHandler, directory=self.pages)
-        handler.log_message = lambda *args: None
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        httpd, base = serve_folder(self.pages)
         try:
-            base = f"http://127.0.0.1:{httpd.server_address[1]}"
             with urlopen(base + "/alpha", timeout=5) as r:
                 self.assertEqual(r.geturl(), base + "/alpha/")
                 self.assertIn(b'<img src="files/pic.png"', r.read())

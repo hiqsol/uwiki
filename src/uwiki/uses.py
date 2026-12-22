@@ -2,30 +2,15 @@
 
 import os
 
-from .convert import Converter
-
-
-class UseConverter(Converter):
-    """Converts a page as markdown, noting every attachment it points at, embedded pages left to themselves."""
-
-    def __init__(self, page, scanner, uses):
-        super().__init__(page, scanner)
-        self.mode = "md"
-        self.uses = uses
-
-    def file_src(self, path, image=False):
-        self.uses.setdefault(os.path.abspath(path), set()).add(self.page)
-        return super().file_src(path, image)
-
-    def embed_note(self, text):
-        return ""
+from .order import Links
 
 
 class Uses:
     """Attachments of vaults with the pages referencing each, files no page references with none."""
 
-    def __init__(self, vaults):
+    def __init__(self, vaults, links=None):
         self.vaults = vaults
+        self.links = {} if links is None else links  # scanner: links of its pages
         self.pages = {}  # scanner: {path: pages referencing it}
         self.shown = {}  # scanner: prefix its files are shown with, as its pages are
 
@@ -35,10 +20,14 @@ class Uses:
             rel = os.path.relpath(page.source.fullpath, scanner.path)
             if scanner not in self.shown and shown.endswith(rel):
                 self.shown[scanner] = shown[: len(shown) - len(rel)]
+            if scanner not in self.links:
+                self.links[scanner] = Links(scanner)
             try:
-                UseConverter(page, scanner, uses).read()
-            except (OSError, ValueError):
+                files = self.links[scanner].files(page)
+            except OSError:
                 continue
+            for path in files:
+                uses.setdefault(path, set()).add(page)
         return self
 
     def files(self):

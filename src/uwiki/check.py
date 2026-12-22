@@ -14,6 +14,7 @@ from .convert import Converter
 from .mention import Mentions
 from .order import Links
 from .refs import Refs
+from .uses import Uses
 from .vault import Filter, Scanner, Vaults, front_matter_items, front_matter_tree, read_aliases, read_parts
 
 
@@ -61,12 +62,12 @@ class CheckConverter(Converter):
     NUMBERED = re.compile(r"^([ \t]*)(\d+)\. ")
     FILE_EXT = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,5}")
 
-    def __init__(self, page, scanner, report, options, used=None, warn=None):
+    def __init__(self, page, scanner, report, warn, options, used):
         super().__init__(page, scanner)
         self.report = report
-        self.warn = warn or report
+        self.warn = warn
         self.options = options
-        self.used = used if used is not None else set()  # attachments pages reference
+        self.used = used  # attachments pages checked so far reference
         self.mode = "md"
         self.lists = []  # [indent, last number] of open numbered lists, outermost first
         self.blank = False
@@ -89,8 +90,7 @@ class CheckConverter(Converter):
         """A local image or raw HTML source names a file in the vault."""
         if not href or not self.is_local(href) or href.startswith("#"):
             return
-        path = unquote(href).partition("#")[0].partition("?")[0]
-        if Scanner.vault_path(path, self.source.path) is None:
+        if Scanner.vault_path(self.href_path(href), self.source.path) is None:
             return self.report(line, f"{kind} leaves vault: {href}")
         if self.file_ref(href) is None:
             self.report(line, f"missing {kind}: {href}")
@@ -108,13 +108,17 @@ class CheckConverter(Converter):
         if files.is_lfs_pointer(path):
             self.report(self.line, f"Git LFS pointer, not the file: {rel}")
         limit = self.options.max_file_size
-        if limit and os.path.getsize(path) > limit:
-            size = show_size(os.path.getsize(path))
-            self.warn(self.line, f"file over {show_size(limit)}: {rel}, {size}")
+        if limit and (size := os.path.getsize(path)) > limit:
+            self.warn(self.line, f"file over {show_size(limit)}: {rel}, {show_size(size)}")
+
+    def unresolved(self, path):
+        """What a link leading nowhere misses, by whether it names a file or a page."""
+        named_file = self.FILE_EXT.fullmatch(Path(path).suffix) and not path.lower().endswith(".md")
+        return "missing file" if named_file else "unresolved link"
 
     def markdown_link(self, match):
         if not match[1]:
-            self.check_href(match[3], self.line + match.string.count("\n", 0, match.start()))
+            self.check_href(match[3], self.line_of(match))
         return super().markdown_link(match)
 
     def link_definition(self, match):
@@ -140,8 +144,7 @@ class CheckConverter(Converter):
         if path and not os.path.exists(file):
             if target:
                 return self.report(line, f"link differs from file name: {href}")
-            named_file = self.FILE_EXT.fullmatch(Path(path).suffix) and not path.lower().endswith(".md")
-            return self.report(line, f"missing file: {href}" if named_file else f"unresolved link: {href}")
+            return self.report(line, f"{self.unresolved(path)}: {href}")
         if target is None and path.lower().endswith(".md"):
             return self.report(line, f"unresolved link: {href}")
         if path and os.path.isdir(file) and not self.options.folder_links:
@@ -170,8 +173,7 @@ class CheckConverter(Converter):
             if heading and self.attachment(text):
                 return  # doc.pdf#page=3
             if heading or item or not self.attachment(text):
-                named_file = self.FILE_EXT.fullmatch(Path(name).suffix) and not name.lower().endswith(".md")
-                self.report(self.line, f"missing file: [[{name}]]" if named_file else f"unresolved link: [[{name}]]")
+                self.report(self.line, f"{self.unresolved(name)}: [[{name}]]")
             return
         node = target.source
         if (
@@ -441,9 +443,8 @@ class Checker:
                 text = read_parts(page.source.fullpath)[0]
             except (OSError, UnicodeDecodeError):
                 continue
-            for i, line in Converter.prose(text):
-                for url in Listing.URL.findall(Converter.CODE.sub(" ", line)):
-                    found.setdefault(Listing.trim(url), []).append((page, shown, i + 1))
+            for i, url in Listing.text_urls(text):
+                found.setdefault(url, []).append((page, shown, i + 1))
         with ThreadPoolExecutor(max_workers=8) as pool:
             answers = dict(zip(found, pool.map(remote_problem, found), strict=True))
         for url, places in found.items():
@@ -453,18 +454,8 @@ class Checker:
 
     def check_unused_files(self):
         """Attachments of the vault no checked page references, by name or path, as `path: unused file`."""
-        prefixes = {}  # scanner: how paths of its files are shown, as its checked pages are
-        for page, (scanner, shown) in self.checked.items():
-            rel = os.path.relpath(page.source.fullpath, scanner.path)
-            if scanner not in prefixes and shown.endswith(rel):
-                prefixes[scanner] = shown[: len(shown) - len(rel)]
-        for scanner in {scanner for scanner, _ in self.checked.values()}:
-            used = self.used.get(scanner, set())
-            for path in sorted(scanner.file_paths(pages=False)):
-                if os.path.abspath(path) not in used and os.path.basename(path) != "uwiki.toml":
-                    rel = os.path.relpath(path, scanner.path)
-                    shown = prefixes[scanner] + rel if scanner in prefixes else os.path.relpath(path)
-                    self.problems.append(f"{shown}: unused file")
+        files = Uses(self.vaults, self.links).collect().files()
+        self.problems += [f"{shown}: unused file" for shown, pages, _ in files if not pages]
 
     def check_unlisted(self):
         """Warns about pages and folders their folder page does not link, as contents should."""
@@ -656,5 +647,5 @@ class Checker:
             report(1, Scanner.shadowed_message(page.folder))
         self.check_refs(scanner, page, front, report)
         warn = lambda line, msg: self.add(page, shown, line, msg, True)
-        converter = CheckConverter(page, scanner, report, self.options, self.used.setdefault(scanner, set()), warn)
+        converter = CheckConverter(page, scanner, report, warn, self.options, self.used.setdefault(scanner, set()))
         converter.read()
