@@ -55,7 +55,6 @@ class Converter:
         self.shift = 0
         self.item_lines = {}  # line number: (number path, sections whose first list it is in)
         self.problems = {}  # line number: [(message, warning)] check reports, marked in HTML at their line
-        self.lines = []  # source line of every line process gave last, None for lines not of the page
         self.media_marks = []  # (HTML, as written) of media the marks in text being converted stand for
 
     def read(self):
@@ -230,32 +229,31 @@ class Converter:
         ]
 
     def process(self, text, start=1):
-        """Text as markdown for the renderer, `lines` the source line of each of its lines:
-        lines become lines one to one, others, as an embedded page, are of no line."""
-        res, at = "", []
+        """Text as markdown for the renderer."""
+        res = ""
         fence = None
         lines = text.splitlines(keepends=True)
         i = 0
         while i < len(lines):
             line = lines[i]
-            self.line = first = start + i
+            self.line = start + i
             i += 1
             m = self.FENCE.match(line)
             callout = self.mode == "html" and not fence and self.CALLOUT.match(line)
             if fence:
                 if m and line.lstrip().startswith(fence):
                     fence = None
-                out = line
+                res += line
             elif m:
                 fence = m[1]
-                out = line
+                res += line
             elif callout:
                 body = ""
                 body_start = start + i
                 while i < len(lines) and lines[i].startswith(">"):
                     body += re.sub(r"^> ?", "", lines[i])
                     i += 1
-                out = self.callout(*callout.groups(), body, body_start)
+                res += self.callout(*callout.groups(), body, body_start)
             else:
                 while (
                     self.wraps(line)
@@ -266,17 +264,8 @@ class Converter:
                 ):
                     line += lines[i]
                     i += 1
-                out = self.mark_problems(self.process_line(line), self.line, line.count("\n") or 1)
-            src = self.lines if callout else list(range(first, start + i))
-            n = self.count_lines(out)
-            at += src if len(src) == n else [None] * n
-            res += out
-        self.lines = at
+                res += self.mark_problems(self.process_line(line), self.line, line.count("\n") or 1)
         return res
-
-    @staticmethod
-    def count_lines(text):
-        return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
 
     def mark_problems(self, text, start, count):
         """Text with a marker of problems of its lines after its block prefix, as list item or heading."""
@@ -300,15 +289,10 @@ class Converter:
         return text.count("[") > text.count("]") or any(m.end() == len(text) for m in cls.HTML_MEDIA.finditer(text))
 
     def callout(self, kind, fold, title, body, start=1):
-        """Callout as HTML block around its body, `lines` its title line for the block, the lines of the body."""
-        line = self.line
+        """Callout as HTML block around its body."""
         kind = kind.lower()
         title = render.inline(self.with_refs(self.links(title))) if title else html.escape(kind.title())
-        text = self.process(body, start)
-        body = text.strip()
-        skipped = text[: len(text) - len(text.lstrip())].count("\n")  # blank lines strip drops
-        body_lines = (self.lines[skipped:] + [None] * (body.count("\n") + 1))[: body.count("\n") + 1]
-        self.lines = [line] * 4 + body_lines + [None] * 3
+        body = self.process(body, start).strip()
         tag, title_tag = ("details", "summary") if fold else ("div", "div")
         open = " open" if fold == "+" else ""
         return (
@@ -770,16 +754,10 @@ class Converter:
             f"{crumb}{html.escape(self.page.title)}{aside}</{tag}>\n\n"
         )
 
-    def html(self, body=True, aside="", lines=False):
-        """Page header with aside HTML in it and text as HTML, header only without body;
-        with lines, blocks carry `data-line` of the source line they start at."""
+    def html(self, body=True, aside=""):
+        """Page header with aside HTML in it and text as HTML, header only without body."""
         self.mode = "html"
-        text = self.html_header(aside)
-        at = [None] * self.count_lines(text)
-        if body:
-            text += self.read()
-            at += self.lines
-        return render.html(text, at if lines else None)
+        return render.html(self.html_header(aside) + (self.read() if body else ""))
 
     def md_header(self):
         tag = "#" * min(self.page.depth + 1, 6)

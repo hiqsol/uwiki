@@ -67,7 +67,6 @@ def serve(args):
     options = build_options(args)
     options.live_reload = True
     options.attachment_base = served.FILES
-    options.source_lines = True
     restarted = os.environ.pop(RESTARTED, "")
     port = int(restarted) if restarted.isdigit() and not args.port else args.port  # port 0 picked: the same again
     try:

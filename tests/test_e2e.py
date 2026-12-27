@@ -2161,7 +2161,7 @@ class ServeTest(unittest.TestCase):
             _status, _, html = self.get(url)
             build_id = self.get(url.replace("wiki.html", "__uwiki/build"))[2]
             self.assertIn(f'var BUILD = "{build_id}";', html)
-            self.assertIn('<p data-line="1">See', html)
+            self.assertIn("<p>See", html)
             self.assertIn('<img src="/__uwiki/files/pic.png" alt="pic.png" loading="lazy" decoding="async" />', html)
             self.assertEqual(self.get(url.replace("wiki.html", "__uwiki/files/pic.png"))[2], "png")
             with self.assertRaises(HTTPError):
@@ -2199,7 +2199,6 @@ class ServeTest(unittest.TestCase):
             html = read(os.path.join(out, "wiki.html"))
         self.assertNotIn("__uwiki", html)
         self.assertNotIn("uwiki-reload", html)
-        self.assertNotIn("data-line", html)
 
     def test_live_build_reloads_on_last_modified(self):
         with tempfile.TemporaryDirectory() as out:
@@ -2241,7 +2240,7 @@ class WriteTest(unittest.TestCase):
 
 
 class CommonMarkTest(unittest.TestCase):
-    """Pages render as GitHub and Obsidian show them, served ones with source lines of blocks."""
+    """Pages render as GitHub and Obsidian show them."""
 
     PAGE = (
         "---\nstatus: x\n---\n# Page\n\nPara one\ncontinues.\n\n- [ ] task\n- [x] done\n\nText:\n- item\n\n"
@@ -2251,21 +2250,12 @@ class CommonMarkTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from uwiki.build import Build, BuildOptions
-
         with tempfile.TemporaryDirectory() as tmp:
             write(os.path.join(tmp, "wiki", "index.md"), "See [[Page]].\n")
             write(os.path.join(tmp, "wiki", "Page.md"), cls.PAGE)
             res = run("build", "wiki", "--html", "-o", "out/wiki.html", cwd=tmp)
             assert res.returncode == 0, res.stderr
             cls.html = section(read(os.path.join(tmp, "out", "wiki.html")), "page")
-            build = Build(
-                [os.path.join(tmp, "wiki")],
-                os.path.join(tmp, "out", "lines.html"),
-                options=BuildOptions(source_lines=True),
-            )
-            assert build.run() == []
-            cls.lines = section(read(os.path.join(tmp, "out", "lines.html")), "page")
 
     def test_tasks_lists_after_text_and_numbering(self):
         self.assertIn(
@@ -2285,16 +2275,6 @@ class CommonMarkTest(unittest.TestCase):
             '<a href="mailto:me@x.org">me@x.org</a>, not README.md or <code>https://code.x</code></p>',
             self.html,
         )
-
-    def test_blocks_carry_source_lines(self):
-        self.assertIn('<p data-line="6">Para one', self.lines)
-        self.assertIn('<li class="task-list-item" data-line="9">', self.lines)
-        self.assertIn('<p data-line="12">Text:</p>', self.lines)
-        self.assertIn('<li data-line="13">item</li>', self.lines)
-        self.assertIn('<p data-line="16">body line</p>', self.lines)
-        self.assertIn('<li data-line="19">', self.lines)
-        self.assertIn('<table data-line="23">', self.lines)
-        self.assertNotIn("data-line", self.html)
 
 
 class MoveTest(unittest.TestCase):

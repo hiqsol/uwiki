@@ -62,7 +62,7 @@ and copies or embeds them as the mode says; `--download-max`, 20M by default, ca
 
 `watch` builds again on change of a page, attachment or the config, told by filesystem events, idle otherwise,
 in the folders the vault takes, symlinked ones too; `serve` also serves the HTML
-on `http://127.0.0.1:8000`, reloading the page, its blocks with `data-line` of the source line they start at;
+on `http://127.0.0.1:8000`, reloading the page;
 both restart on change of uwiki's own code, as on upgrade, unless it fails to import,
 and of options the config gives them.
 `watch --live` for a web server serving the output: the page asks the server for its `Last-Modified`

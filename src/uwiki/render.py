@@ -1,7 +1,7 @@
 """Renders markdown to HTML as GitHub and Obsidian do: CommonMark with tables, strikethrough, task lists
 and bare http links and emails linked.
 
-Headings take ids written after them as `## Heading {#id}`, blocks take the source lines they start at.
+Headings take ids written after them as `## Heading {#id}`.
 """
 
 import functools
@@ -12,17 +12,6 @@ from markdown_it.token import Token
 
 HEADING_ID = re.compile(r"(?:^|[ \t]+)\{#([^\s}]+)\}[ \t]*$")
 TASK = re.compile(r"\[([ xX])\][ \t]+")
-# blocks taking source lines: list items carry the line of their first paragraph, rows the line of their table
-LINE_BLOCKS = {
-    "paragraph_open",
-    "heading_open",
-    "list_item_open",
-    "blockquote_open",
-    "table_open",
-    "fence",
-    "code_block",
-    "hr",
-}
 
 
 @functools.cache
@@ -35,17 +24,8 @@ def renderer():
     return md
 
 
-def html(text, lines=None):
-    """HTML of markdown text; with lines, the source line of every text line, blocks get `data-line` of theirs."""
-    md = renderer()
-    tokens = md.parse(text)
-    if lines is not None:
-        for token in tokens:
-            if token.map and token.type in LINE_BLOCKS and not token.hidden and token.map[0] < len(lines):
-                line = lines[token.map[0]]
-                if line is not None:
-                    token.attrSet("data-line", str(line))
-    return md.renderer.render(tokens, md.options, {})
+def html(text):
+    return renderer().render(text)
 
 
 def inline(text):

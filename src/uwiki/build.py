@@ -83,7 +83,6 @@ class BuildOptions:
     live: bool = False  # page reloads when its file is rebuilt, as Last-Modified of the page tells
     live_reload: bool = False  # served only: page reloads after a rebuild, as the server tells
     attachment_base: str = ""  # served only: URL attachments are served at
-    source_lines: bool = False  # served only: blocks carry the source line they start at, for editing
     files: FileOptions = field(default_factory=FileOptions)  # where attachments go
 
 
@@ -328,7 +327,7 @@ class Builder:
             text, rest = self.issues_of(node)
             converter.problems = text
             aside = self.html_problems(node, text, rest)
-        return converter.html(body, aside, self.options.source_lines)
+        return converter.html(body, aside)
 
     def html_up(self):
         """uWiki logo linking to the page --up gives, before the title; none without it."""
