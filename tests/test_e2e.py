@@ -2131,6 +2131,38 @@ class WatchTest(unittest.TestCase):
             watch.stop()
 
 
+class WatchersTest(unittest.TestCase):
+    def test_first_is_called_once_after_the_first_good_build(self):
+        """serve --open opens the page once there is one."""
+        from uwiki.watch import Watchers
+
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+
+            class Fake:
+                def __init__(self):
+                    self.folders = {os.path.realpath(tmp)}
+                    self.snapshots = 0
+
+                def snapshot(self):
+                    self.snapshots += 1
+                    if self.snapshots > 4:
+                        raise KeyboardInterrupt
+                    write(os.path.join(tmp, "changed"), str(self.snapshots))  # an event for the next round
+                    return self.snapshots
+
+                def run_build(self):
+                    calls.append("failed")
+                    return False
+
+                def react(self, last, current):
+                    calls.append(f"built {last}-{current}")
+                    return True
+
+            Watchers([Fake()]).run(first=lambda: calls.append("first"))
+        self.assertEqual(calls, ["failed", "built 1-2", "first", "built 2-3", "built 3-4"])
+
+
 class ServeTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

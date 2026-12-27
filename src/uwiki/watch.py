@@ -73,21 +73,16 @@ def restart(environ):
 
 
 class Watcher:
-    """Builds once, then again on change of any file the vault takes: pages and attachments,
+    """Builds a vault again on change of any file it takes: pages and attachments,
     or of its config: `uwiki.toml` or `pyproject.toml` wherever `Config.load` looks, ones not there yet too.
 
-    Watches filesystem events in the folders of these files, by real path, so symlinked ones too,
-    and anew when the folders change. Events `STEP_MS` apart at most, `DEBOUNCE_MS` in all at most,
-    make one scan, compared with the one before; a change makes one build,
+    `Watchers` waits for events and asks for a snapshot, compared with the one before; a change makes one build,
     a failed build keeps the last good output and watching goes on.
     A change of uwiki code raises `Restart`, so does a change of what options gives:
     the option defaults the config gives the command, which it takes on start only; None watches no options.
     The restart is left out when the code fails to import, a config that fails to load builds nothing,
     watching goes on either way.
     """
-
-    STEP_MS = 300
-    DEBOUNCE_MS = 2000
 
     def __init__(self, build, quiet=False, out=None, options=None, name=""):
         self.build = build
@@ -99,8 +94,6 @@ class Watcher:
         self.outputs = {os.path.abspath(f) for f in build.outputs.values()}
         self.root = None
         self.folders = set()  # to watch, as of the last snapshot
-        self.notify = None
-        self.watched = None  # folders the notify watches
 
     def snapshot(self):
         """Mtime and size of every file the vault takes, outputs left out, of the uwiki code and of the config,
@@ -114,31 +107,6 @@ class Watcher:
         folders = [*scanner.folders, *map(os.path.dirname, code), *Config.folders(self.root)]
         self.folders = {os.path.realpath(f) for f in folders}
         return vault, code, stats(Config.files(self.root))
-
-    def watch(self):
-        """Watches the folders of the last snapshot, none when one went since."""
-        self.close()
-        with suppress(FileNotFoundError):
-            # paths, debug, force_polling, poll_delay_ms, recursive, ignore_permission_denied
-            self.notify = RustNotify(list(self.folders), False, False, 0, False, True)
-            self.watched = self.folders
-
-    def close(self):
-        if self.notify:
-            self.notify.close()
-        self.notify = self.watched = None
-
-    def changes(self, last):
-        """Waits for events until the snapshot differs from last, returns the new one.
-        Watching other folders looks at once, for what changed while they were not watched."""
-        while True:
-            if self.folders != self.watched:
-                self.watch()
-            elif self.notify.watch(self.DEBOUNCE_MS, self.STEP_MS, 0, None) == "signal":
-                raise KeyboardInterrupt
-            current = self.snapshot()
-            if current != last:
-                return current
 
     def print(self, text, error=False):
         if error or not self.quiet:
@@ -191,28 +159,16 @@ class Watcher:
             changed = self.config_changed()
         return changed and self.run_build()
 
-    def run(self, first=None):
-        """Builds now and on every change till interrupted, calls first after the first good build."""
-        last = self.snapshot()
-        try:
-            built = self.run_build()
-            while True:
-                if built and first:
-                    first()
-                    first = None
-                current = self.changes(last)
-                built = self.react(last, current)
-                last = current
-        except KeyboardInterrupt:
-            pass
-        finally:
-            self.close()
-
 
 class Watchers:
-    """Several vaults watched in one process, each a `Watcher`, and extra files that call `changed` on change:
-    one notify for the folders of all, an event rescans only the vaults with a folder it is in,
-    one that a vault scan never saw, as a watched folder made anew, rescans every one."""
+    """Vaults watched in one process, each a `Watcher`, and extra files that call `changed` on change.
+
+    Watches filesystem events in the folders of all their files with one notify, by real path, so symlinked ones
+    too, and anew when the folders change. Events `STEP_MS` apart at most, `DEBOUNCE_MS` in all at most,
+    make one scan of each vault with a folder they are in."""
+
+    STEP_MS = 300
+    DEBOUNCE_MS = 2000
 
     def __init__(self, watchers, files=(), changed=None):
         self.watchers = watchers
@@ -228,8 +184,10 @@ class Watchers:
         return res
 
     def watch(self, folders):
+        """Watches the folders, none when one went since."""
         self.close()
         with suppress(FileNotFoundError):
+            # paths, debug, force_polling, poll_delay_ms, recursive, ignore_permission_denied
             self.notify = RustNotify(list(folders), False, False, 0, False, True)
             self.watched = folders
 
@@ -245,21 +203,28 @@ class Watchers:
         paths = {os.path.dirname(p) for _, p in events} | {p for _, p in events}
         return [w for w in self.watchers if w.folders & paths]
 
-    def run(self):
-        """Builds every vault now and each on its change till interrupted."""
+    def run(self, first=None):
+        """Builds every vault now and each on its change till interrupted, calls first after the first good build."""
         lasts = {}
+
+        def built(good):
+            nonlocal first
+            if good and first:
+                first()
+                first = None
+
         files = stats(self.files)
         try:
             for watcher in self.watchers:
                 lasts[watcher] = watcher.snapshot()
-                watcher.run_build()
+                built(watcher.run_build())
             while True:
                 events = None
                 folders = self.folders()
                 if folders != self.watched:
-                    self.watch(folders)
+                    self.watch(folders)  # and looks at once, for what changed while they were not watched
                 else:
-                    events = self.notify.watch(Watcher.DEBOUNCE_MS, Watcher.STEP_MS, 0, None)
+                    events = self.notify.watch(self.DEBOUNCE_MS, self.STEP_MS, 0, None)
                     if events == "signal":
                         raise KeyboardInterrupt
                 current = stats(self.files)
@@ -269,7 +234,7 @@ class Watchers:
                 for watcher in self.touched(events):
                     current = watcher.snapshot()
                     if current != lasts[watcher]:
-                        watcher.react(lasts[watcher], current)
+                        built(watcher.react(lasts[watcher], current))
                         lasts[watcher] = current
         except KeyboardInterrupt:
             pass

@@ -9,7 +9,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote, unquote, urlsplit
 
-from .watch import Watcher
+from .watch import Watcher, Watchers
 
 FILES = "/__uwiki/files/"
 BUILD = "/__uwiki/build"
@@ -69,7 +69,7 @@ class Server:
         self.outdir = os.path.dirname(os.path.abspath(self.page))
         self.open = open
         self.out = out or sys.stdout
-        self.watcher = Watcher(build, quiet=quiet, out=self.out, options=options)
+        self.watchers = Watchers([Watcher(build, quiet=quiet, out=self.out, options=options)])
         handler = partial(Handler, server_state=self, directory=self.outdir)
         self.httpd = ThreadingHTTPServer((host, port), handler)
         self.httpd.daemon_threads = True
@@ -88,7 +88,7 @@ class Server:
         thread.start()
         print(f"serving {self.url}", file=self.out, flush=True)
         try:
-            self.watcher.run(first=self.opened)
+            self.watchers.run(first=self.opened)
         finally:
             self.httpd.shutdown()
             self.httpd.server_close()

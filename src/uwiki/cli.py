@@ -24,7 +24,7 @@ from .mv import Move, MoveError
 from .sites import Site
 from .stats import Stats
 from .vault import Filter, Selection, Vaults
-from .watch import RESTARTED, Restart, Watcher, restart
+from .watch import RESTARTED, Restart, Watcher, Watchers, restart
 from .wrap import WIDTH, wrap_files
 
 FILTER_USAGE = "[--exclude GLOB] [--include GLOB]"
@@ -56,7 +56,7 @@ def given_options(args):
 
 
 def watch(args):
-    Watcher(make_build(args), quiet=args.quiet, options=given_options(args)).run()
+    Watchers([Watcher(make_build(args), quiet=args.quiet, options=given_options(args))]).run()
 
 
 def serve(args):
