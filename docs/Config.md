@@ -3,6 +3,7 @@
 `uwiki.toml`, or `[tool.uwiki]` in `pyproject.toml`, in the vault root or the nearest folder above it
 up to the git work tree root, holds option defaults:
 top level ones for every command, a table for a command, `[build]` also for `watch` and `serve`.
+Values are of the types the command line takes, one value stands for a list of one, another type is an error.
 Its globs match from its folder: `exclude = ["data"]` leaves out all of `data/`, run on it or below too.
 
 `--require-config`, or `UWIKI_REQUIRE_CONFIG=1` in the environment, makes a command refuse to run without a config:
