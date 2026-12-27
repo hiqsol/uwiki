@@ -3,6 +3,7 @@
 import os
 import re
 
+from . import outline
 from .attachments import show_size
 from .convert import Converter
 from .files import kind
@@ -49,7 +50,7 @@ class Stats:
         res.update(path=shown, file=source.fullpath, meta=meta, pages=1, lines=len(body.splitlines()))
         for line in self.prose(body):
             res["words"] += len(line.split())
-            res["headings"] += bool(Converter.HEADING.match(line))
+            res["headings"] += bool(outline.HEADING.match(line))
             res["items"] += bool(self.ITEM.match(line))
             for embed, text in Converter.WIKILINK.findall(line):
                 res["images" if embed and self.image(scanner, source, text) else "links"] += 1
@@ -60,7 +61,7 @@ class Stats:
     @classmethod
     def prose(cls, body):
         """Lines outside code, quote marks and inline code left out."""
-        for _, line in Converter.prose(body):
+        for _, line in outline.prose(body):
             yield Converter.CODE.sub("", cls.QUOTE.sub("", line))
 
     @classmethod

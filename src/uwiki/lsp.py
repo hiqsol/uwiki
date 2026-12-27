@@ -14,10 +14,12 @@ import sys
 import traceback
 from urllib.parse import quote, unquote, urlparse
 
+from . import outline
 from .check import Checker, CheckOptions
 from .config import Config
 from .convert import Converter
 from .frontmatter import split
+from .outline import section_key
 from .vault import Vaults, cebabize, read_aliases
 
 HOVER_LINES = 12
@@ -38,11 +40,6 @@ def indent(line):
     """Width of leading whitespace, tab counts as 4."""
     line = line.expandtabs(4)
     return len(line) - len(line.lstrip())
-
-
-def section_key(heading):
-    """Key of a section items are in, '' for the first list of the page."""
-    return cebabize(heading) if heading else ""
 
 
 class Server:
@@ -281,12 +278,12 @@ class Server:
     def item_lines(self, file):
         """Line index in file, number path and section keys of every linkable item."""
         text, start = self.body_of(file)
-        return [(start - 1 + i, path, [section_key(k) for k in keys]) for i, path, keys in Converter.list_items(text)]
+        return [(start - 1 + item.line, item.path, item.keys) for item in outline.list_items(text)]
 
     def heading_lines(self, file):
         """Line index in file, level and text of every heading."""
         text, start = self.body_of(file)
-        return [(start - 1 + i, len(m[1]), m[2]) for i, (_, m) in enumerate(Converter.headings(text)) if m]
+        return [(start - 1 + i, len(m[1]), m[2]) for i, (_, m) in enumerate(outline.headings(text)) if m]
 
     def find(self, node, heading, item):
         """File and line index a link target is at, line 0 for a page, None if the page has no text."""
@@ -320,7 +317,7 @@ class Server:
         refs, res = self.scanner.refs, []
         for file in sorted(self.pages):
             text, start = self.body_of(file)
-            for i, line in Converter.prose(text):
+            for i, line in outline.prose(text):
                 for m in refs.finditer(line):
                     if m[0] == ref:
                         res.append(self.location(file, start - 1 + i, *m.span()))

@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from . import outline
 from .convert import Converter
 from .index import Index
 from .vault import read_aliases
@@ -125,14 +126,14 @@ class Mentions:
         wrapped from the line before covers: `Star` of `Twilight\\nStar`, `Imperium` of `Twilight\\nImperium`
         are no mentions."""
         res, bold, generated = [], False, False  # bold wrapped from the line before, inside a generated block
-        for n, line in self.code_spans(Converter.prose(text)):
+        for n, line in self.code_spans(outline.prose(text)):
             if line.lstrip().startswith(Index.OPENING):
                 generated = True
             if generated:
                 generated = Index.CLOSING not in line
                 res.append((n, ""))
                 continue
-            if Converter.HEADING.match(line) or Converter.LINK_DEF.match(line) or not line.strip():
+            if outline.HEADING.match(line) or Converter.LINK_DEF.match(line) or not line.strip():
                 bold = False
                 res.append((n, ""))
                 continue
@@ -194,7 +195,7 @@ class Mentions:
             block.clear()
 
         for n, line in lines:
-            boundary = not line.strip() or Converter.HEADING.match(line) or line.lstrip().startswith(Index.OPENING)
+            boundary = not line.strip() or outline.HEADING.match(line) or line.lstrip().startswith(Index.OPENING)
             if block and (boundary or block[-1][0] != n - 1 or cls.BLOCK_START.match(line)):
                 yield from flush()
             block.append((n, line))

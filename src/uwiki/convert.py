@@ -8,13 +8,11 @@ from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import quote, unquote
 
-from . import files, render
+from . import files, outline, render
 from .vault import TITLE, cebabize, read_aliases, read_text, titleize
 
 
 class Converter:
-    FENCE = re.compile(r"^\s*(```|~~~)")
-    HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
     CODE = re.compile(r"(`+).*?\1")
     TITLE = TITLE
     CALLOUT = re.compile(r"^>\s*\[!([\w-]+)\]([+-]?)[ \t]*(.*?)\s*$")
@@ -30,8 +28,6 @@ class Converter:
     LINK_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*(<[^>\s]*>|\S+)")
     BLOCK_START = re.compile(r"^\s*(?:[-*+] |\d+[.)] |>|#{1,6}\s|```|~~~)")
     EMBED_LINE = re.compile(r"^\s*!\[\[([^\]]+)\]\]\s*$")
-    NUMBERED = re.compile(r"^([ \t]*)(\d+)[.)]([ \t]+)")
-    LIST_BREAK = re.compile(r"^(?:[-*+] |>|#{1,6}\s)")
     ITEM = re.compile(r"\d+(?:\.\d+)*")
     BOLD = re.compile(r"\*\*([^*\n]+?)\*\*")
     BLOCK_PREFIX = re.compile(
@@ -52,7 +48,7 @@ class Converter:
         self.line = 0
         self._title = ""
         self.shift = 0
-        self.item_lines = {}  # line number: (number path, sections whose first list it is in)
+        self.item_lines = {}  # line number: item of a numbered list links can name
         self.alias_ids = {}  # item page aliases are first bold in: their anchors, `page--alias`
         self.problems = {}  # line number: issues check reports, marked in HTML at their line
         self.media_marks = []  # (HTML, as written) of media the marks in text being converted stand for
@@ -66,14 +62,14 @@ class Converter:
         if m:
             text = m[1] + "\n" + text[m.end() :]
             level = len(m[2])
-            if all(not h or len(h[1]) > level for _, h in self.headings(text)):
+            if all(not h or len(h[1]) > level for _, h in outline.headings(text)):
                 self.shift = level
         if not self.embedded:
             for alias in read_aliases(self.page.file):
                 self.alias_ids.setdefault(self.alias_item(node, alias), []).append(
                     self.heading_anchor(self.page, alias)
                 )
-            self.item_lines = {start + i: (path, keys) for i, path, keys in self.list_items(text)}
+            self.item_lines = {start + item.line: item for item in outline.list_items(text)}
         return self.process(text, start)
 
     @classmethod
@@ -85,7 +81,7 @@ class Converter:
     def read_file(self, page, heading=""):
         text, start = self.read_text(page)
         if heading:
-            text = self.section(text, heading)
+            text = outline.section(text, heading)
         return self.process(text, start)
 
     @staticmethod
@@ -93,91 +89,15 @@ class Converter:
         return read_text(page.fullpath)
 
     @classmethod
-    def fenced(cls, lines):
-        """Yields lines with whether they are fenced code, fences included."""
-        fence = None
-        for line in lines:
-            f = cls.FENCE.match(line)
-            if fence:
-                if f and line.lstrip().startswith(fence):
-                    fence = None
-                yield line, True
-            elif f:
-                fence = f[1]
-                yield line, True
-            else:
-                yield line, False
-
-    @classmethod
-    def prose(cls, text):
-        """Line indexes and lines outside fenced code."""
-        for i, (line, code) in enumerate(cls.fenced(text.splitlines())):
-            if not code:
-                yield i, line
-
-    @classmethod
-    def headings(cls, text):
-        """Yields lines with their heading matches, None for non headings and fenced code."""
-        for line, code in cls.fenced(text.splitlines(keepends=True)):
-            yield line, None if code else cls.HEADING.match(line)
-
-    @classmethod
-    def section(cls, text, heading):
-        """Extracts section from given heading till next heading of same or higher level."""
-        res = ""
-        level = 0
-        for line, m in cls.headings(text):
-            if m and level and len(m[1]) <= level:
-                break
-            if m and not level and cebabize(m[2]) == cebabize(heading):
-                level = len(m[1])
-            if level:
-                res += line
-        return res
-
-    @classmethod
-    def list_items(cls, text):
-        """Yields line index, number path and sections of items of the first numbered list of the page
-        (section '') and of the first one under every heading (its text): `3`, nested `3.2`."""
-        section, sections = "", set()
-        page = False
-        stack, keys, blank = [], [], False
-        for i, line in cls.prose(text):
-            h = cls.HEADING.match(line)
-            m = cls.NUMBERED.match(line)
-            if h:
-                section, stack = h[2], []
-            elif m:
-                indent = len(m[1].expandtabs(4))
-                if not stack:
-                    keys = [] if page else [""]
-                    page = True
-                    if section and cebabize(section) not in sections:
-                        keys.append(section)
-                        sections.add(cebabize(section))
-                while stack and stack[-1][0] > indent:
-                    stack.pop()
-                if not stack or stack[-1][0] < indent:
-                    stack.append([indent, 0])
-                stack[-1][1] += 1
-                if keys:
-                    yield i, ".".join(str(n) for _, n in stack), keys
-            elif line.strip() and not line[0].isspace() and (blank or cls.LIST_BREAK.match(line)):
-                stack = []
-            blank = not line.strip()
-
-    @classmethod
     def find_item(cls, page, heading, item):
         """Whether page has item by number path in its first numbered list, or the first one under heading."""
-        return (item, cebabize(heading) if heading else "") in cls.item_keys(cls.read_text(page)[0])
+        return (item, outline.section_key(heading)) in cls.item_keys(cls.read_text(page)[0])
 
     @staticmethod
     @functools.lru_cache(maxsize=4096)
     def item_keys(text):
         """Number paths of list items with anchors of sections they are in, once per text links look into."""
-        return frozenset(
-            (path, cebabize(key) if key else "") for _, path, keys in Converter.list_items(text) for key in keys
-        )
+        return frozenset((item.path, key) for item in outline.list_items(text) for key in item.keys)
 
     @classmethod
     def alias_item(cls, page, alias):
@@ -188,12 +108,12 @@ class Converter:
     @functools.lru_cache(maxsize=4096)
     def bold_items(text):
         """Bold terms, singular ones too, as anchors: number path and section of the item each is first bold in."""
-        items = {i: (path, keys[-1]) for i, path, keys in Converter.list_items(text)}
+        items = {item.line: (item.path, item.sections[-1]) for item in outline.list_items(text)}
         res, current = {}, None
-        for i, line in Converter.prose(text):
+        for i, line in outline.prose(text):
             if i in items:
                 current = items[i]
-            elif Converter.HEADING.match(line) or line.strip() and not line[0].isspace():
+            elif outline.HEADING.match(line) or line.strip() and not line[0].isspace():
                 current = None
             for m in Converter.BOLD.finditer(line) if current else ():
                 term = cebabize(m[1])
@@ -212,35 +132,29 @@ class Converter:
 
     def item_anchors(self, line):
         """Line of numbered list item with anchors of its number path put after the number."""
-        path, keys = self.item_lines[self.line]
-        m = self.NUMBERED.match(line)
-        ids = [self.item_anchor(self.page, key, path) for key in keys]
+        item = self.item_lines[self.line]
+        m = outline.NUMBERED.match(line)
+        ids = [self.item_anchor(self.page, heading, item.path) for heading in item.sections]
         if self.mode == "md":
             anchors = "".join(f'<a id="{id}"></a>' for id in ids)
         else:
             anchors = f'<a class="item-anchor" id="{ids[-1]}"></a>'  # the page links it and shows its number
             anchors += "".join(f'<a id="{id}"></a>' for id in ids[:-1])
-        anchors += "".join(f'<a id="{id}"></a>' for id in self.alias_ids.get((path, keys[-1]), ()))
+        anchors += "".join(f'<a id="{id}"></a>' for id in self.alias_ids.get((item.path, item.sections[-1]), ()))
         return line[: m.end()] + anchors + line[m.end() :]
 
     def process(self, text, start=1):
         """Text as markdown for the renderer."""
         res = ""
-        fence = None
         lines = text.splitlines(keepends=True)
+        code = [fenced for _, fenced in outline.fenced(lines)]
         i = 0
         while i < len(lines):
             line = lines[i]
             self.line = start + i
             i += 1
-            m = self.FENCE.match(line)
-            callout = self.mode == "html" and not fence and self.CALLOUT.match(line)
-            if fence:
-                if m and line.lstrip().startswith(fence):
-                    fence = None
-                res += line
-            elif m:
-                fence = m[1]
+            callout = self.mode == "html" and self.CALLOUT.match(line)
+            if code[i - 1]:
                 res += line
             elif callout:
                 body = ""
@@ -252,7 +166,7 @@ class Converter:
             else:
                 while (
                     self.wraps(line)
-                    and not self.HEADING.match(line)
+                    and not outline.HEADING.match(line)
                     and i < len(lines)
                     and lines[i].strip()
                     and not self.BLOCK_START.match(lines[i])
@@ -299,7 +213,7 @@ class Converter:
         )
 
     def process_line(self, line):
-        m = self.HEADING.match(line)
+        m = outline.HEADING.match(line)
         if m:
             return self.heading(len(m[1]), m[2])
         m = self.EMBED_LINE.match(line)
@@ -307,7 +221,7 @@ class Converter:
             return self.embed_note(m[1])
         if self.LINK_DEF.match(line):
             return self.LINK_DEF.sub(self.link_definition, line, count=1)
-        if self.line in self.item_lines and self.NUMBERED.match(line):
+        if self.line in self.item_lines:
             line = self.item_anchors(line)
         return self.with_refs(self.links(line))
 
@@ -545,7 +459,7 @@ class Converter:
     def heading_keys(text):
         """GitHub anchor, uwiki anchor and text of every heading, once per text links look into."""
         seen, res = {}, []
-        for _, m in Converter.headings(text):
+        for _, m in outline.headings(text):
             if m:
                 base = Converter.slug(m[2])
                 res.append((f"{base}-{seen[base]}" if base in seen else base, cebabize(m[2]), m[2]))

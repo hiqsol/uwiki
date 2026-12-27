@@ -11,7 +11,7 @@ A line rewrapping leaves as is, e.g. a long URL, is not reported.
 
 import re
 
-from .convert import Converter
+from . import outline
 from .frontmatter import split
 
 WIDTH = 70
@@ -69,7 +69,7 @@ def rewrap(text, width=WIDTH):
     src = text.split("\n")
     i = front.count("\n")
     out, long = src[:i], []
-    code = [False] * i + [c for _, c in Converter.fenced(src[i:])]
+    code = [False] * i + [c for _, c in outline.fenced(src[i:])]
     while i < len(src):
         line = src[i]
         if code[i] or not is_plain(line):

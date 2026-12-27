@@ -2173,6 +2173,48 @@ class FrontMatterTest(unittest.TestCase):
         self.assertEqual(front.items, [("a", "1 more"), ("b", "2")])
 
 
+class OutlineTest(unittest.TestCase):
+    """One walk finds code, headings and list items for every command."""
+
+    TEXT = (
+        "1. a\n2. b\n   1. b1\n   3. b3\n\n```\n9. code\n# code\n```\n3. c\n\n"
+        "Text.\n\n1. other\n\n# H\n\n5. h5\n1) o\n6. h6\n"
+    )
+
+    def test_items(self):
+        from uwiki import outline
+
+        items = [(item.line, item.path, item.sections, item.number, item.expected) for item in outline.items(self.TEXT)]
+        page, none, heading = ("",), (), ("H",)
+        self.assertEqual(
+            items,
+            [
+                (0, "1", page, 1, 1),
+                (1, "2", page, 2, 2),
+                (2, "2.1", page, 1, 1),
+                (3, "2.2", page, 3, 2),  # written wrong, linked by its place
+                (9, "3", page, 3, 3),  # code between items keeps the list going
+                (13, "1", none, 1, 1),  # a second list, no link names its items
+                (17, "1", heading, 5, 5),
+                (18, "2", heading, 1, 1),  # a marker of another kind counts by itself
+                (19, "3", heading, 6, 6),
+            ],
+        )
+        self.assertEqual([item.line for item in outline.list_items(self.TEXT)], [0, 1, 2, 3, 9, 17, 18, 19])
+
+    def test_check_reports_numbers_out_of_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(os.path.join(tmp, "A.md"), "---\nx: 1\n---\n# Title\n\n" + self.TEXT)
+            res = run("check", "A.md", cwd=tmp)
+        self.assertEqual(res.stdout, "A.md:9: list number 3, expected 2\n")
+
+    def test_a_fence_closes_by_its_own_kind(self):
+        from uwiki import outline
+
+        lines = ["```", "~~~", "a", "```", "b", "~~~", "c"]
+        self.assertEqual([code for _, code in outline.fenced(lines)], [True, True, True, True, False, True, True])
+
+
 class SharedScanTest(unittest.TestCase):
     """The build checks the vault it scanned, reading each page for its links once."""
 

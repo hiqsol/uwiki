@@ -3,6 +3,7 @@
 import os
 import re
 
+from . import outline
 from .convert import Converter
 from .vault import Filter, Vaults, read_text
 
@@ -49,7 +50,7 @@ class Listing:
     @classmethod
     def text_urls(cls, text):
         """Line indexes and http and https links in text outside code."""
-        for i, line in Converter.prose(text):
+        for i, line in outline.prose(text):
             for url in cls.URL.findall(Converter.CODE.sub(" ", line)):
                 yield i, cls.trim(url)
 

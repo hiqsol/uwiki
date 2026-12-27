@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import files
+from . import files, outline
 from .attachments import parse_size, show_size
 from .frontmatter import parse
 from .mention import Mentions
@@ -75,7 +75,6 @@ class Issue:
 class CheckConverter(LinkCollector):
     """Converts page like renderer does, reports what would render broken."""
 
-    NUMBERED = re.compile(r"^([ \t]*)(\d+)\. ")
     FILE_EXT = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,5}")
 
     def __init__(self, page, scanner, report, warn, options, used):
@@ -84,12 +83,18 @@ class CheckConverter(LinkCollector):
         self.warn = warn
         self.options = options
         self.used = used  # attachments pages checked so far reference
-        self.lists = []  # [indent, last number] of open numbered lists, outermost first
-        self.blank = False
+        self.numbering = {}  # line number: item of a numbered list out of its count
+
+    def process(self, text, start=1):
+        self.numbering = {start + item.line: item for item in outline.items(text) if item.number != item.expected}
+        return super().process(text, start)
 
     def process_line(self, line):
-        for n, raw in enumerate(line.splitlines(keepends=True)):
-            self.check_numbering(raw, self.line + n)
+        """Numbered lists count on by one from any first number, as Markdown renders them (`<ol start>`)."""
+        for n in range(self.line, self.line + len(line.splitlines())):
+            item = self.numbering.get(n)
+            if item and item.dot:
+                self.report(n, f"list number {item.number}, expected {item.expected}")
         return super().process_line(line)
 
     def markdown_image(self, match):
@@ -188,31 +193,11 @@ class CheckConverter(LinkCollector):
         if (
             heading
             and not heading.startswith("^")
-            and (node is None or not self.section(self.read_text(node)[0], heading))
+            and (node is None or not outline.section(self.read_text(node)[0], heading))
         ):
             return self.report(self.line, f"missing heading: [[{name}#{heading}]]")
         if item and (node is None or not self.find_item(node, self.title_section(target, heading), item)):
             self.report(self.line, f"missing item: [[{text.partition('|')[0].strip()}]]")
-
-    def check_numbering(self, line, lineno):
-        """Numbered lists count on by one from any first number, as Markdown renders them (`<ol start>`),
-        nesting by indentation, lazy continuation lines keep list going."""
-        m = self.NUMBERED.match(line)
-        if not m:
-            if line.strip() and not line[0].isspace() and (self.blank or self.LIST_BREAK.match(line)):
-                self.lists = []
-            self.blank = not line.strip()
-            return
-        self.blank = False
-        indent, num = len(m[1].expandtabs(4)), int(m[2])
-        while self.lists and self.lists[-1][0] > indent:
-            self.lists.pop()
-        if not self.lists or self.lists[-1][0] < indent:
-            self.lists.append([indent, num - 1])
-        expected = self.lists[-1][1] + 1
-        if num != expected:
-            self.report(lineno, f"list number {num}, expected {expected}")
-        self.lists[-1][1] = num
 
 
 def remote_problem(url, timeout=10):

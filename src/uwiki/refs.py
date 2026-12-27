@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 from .config import ConfigError
 from .frontmatter import parse
+from .outline import prose
 from .vault import read_parts
 
 
@@ -43,7 +44,6 @@ class Refs:
     POINT = re.compile(r"(?<=\d)[a-z]$")  # I:75a is point a of I:75
     # links, code, tags and URLs keep refs in them as text
     SKIP = re.compile(r"""(`+).*?\1|!?\[\[.*?\]\]|!?\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])|<[^>]*>|\w+://\S+|www\.\S+""")
-    FENCE = re.compile(r"^\s*(```|~~~)")
     # a heading starting with the ref, a list item or table row starting with it in bold, after quote marks
     DEFINITION = (
         r"^[ \t]*(?:>[ \t]?)*(?:#{1,6}[ \t]+(?:\*\*)?|(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[(?P<x>[ xX])\][ \t]+)?"
@@ -165,15 +165,7 @@ class Refs:
         for id in ids if isinstance(ids, list) else [ids]:
             if self.is_ref(id):
                 res.append(Definition(id.strip(), node, parse(front).line("id"), node.anchor, node.title))
-        fence = None
-        for n, line in enumerate(text.splitlines(), start):
-            f = self.FENCE.match(line)
-            if fence:
-                fence = None if f and line.lstrip().startswith(fence) else fence
-                continue
-            if f:
-                fence = f[1]
-                continue
+        for i, line in prose(text):
             m = self.definition.match(line)
             if m and self.takes(m, 2, 3):
                 ref = m[2] + m[3]
@@ -181,7 +173,7 @@ class Refs:
                 bold = rest.split("**")[0] if line[: m.start(2)].rstrip().endswith("**") else ""
                 # what the bold says, `**P:24. Space types.**`, else the whole line
                 text = self.plain(bold if len(self.plain(bold)) > len(ref) + 2 else rest)
-                res.append(Definition(ref, node, n, self.anchor(ref), text, (m["x"] or " ") in "xX"))
+                res.append(Definition(ref, node, start + i, self.anchor(ref), text, (m["x"] or " ") in "xX"))
         return res
 
     @staticmethod
