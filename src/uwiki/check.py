@@ -9,10 +9,11 @@ from urllib.parse import unquote
 
 from . import files
 from .attachments import parse_size, show_size
+from .frontmatter import parse
 from .mention import Mentions
 from .order import LinkCollector
 from .uses import Uses
-from .vault import Filter, Scanner, Vaults, front_matter_items, front_matter_tree, read_aliases, read_parts
+from .vault import Filter, Scanner, Vaults, read_aliases, read_parts
 
 
 @dataclass
@@ -291,7 +292,7 @@ class Checker:
                             self.add(
                                 page,
                                 shown,
-                                self.key_line(front, there),
+                                parse(front).line(there),
                                 f"{there} {path}, whose {here} does not name it",
                             )
 
@@ -306,7 +307,7 @@ class Checker:
                     self.add(
                         page,
                         shown,
-                        self.key_line(front, key),
+                        parse(front).line(key),
                         f"{key} chain leads back to it: {' -> '.join(scanner.rel(node.file) for node in cycle)}",
                     )
 
@@ -336,7 +337,7 @@ class Checker:
                     front = read_parts(page.source.fullpath)[1]
                 except (OSError, UnicodeDecodeError):
                     front = ""
-                value = front_matter_tree(front).get(key) if front else None
+                value = parse(front).tree.get(key)
                 for name in value if isinstance(value, list) else [value]:
                     target = self.page_named(scanner, page.source, name) if isinstance(name, str) else None
                     if target is not None:
@@ -350,7 +351,7 @@ class Checker:
         o = self.options
         if not front or not (o.stale_days and o.stale_date or o.stale_until):
             return
-        tree = front_matter_tree(front)
+        tree = parse(front).tree
         if o.stale_days:
             dates = [(self.day(value), key) for key in o.stale_date for value in self.values_at(tree, key)]
             dates = [(day, key) for day, key in dates if day is not None]
@@ -359,14 +360,14 @@ class Checker:
                 ago = (self.today - day).days
                 if ago > o.stale_days:
                     report(
-                        self.key_line(front, key.split(".")[0]),
+                        parse(front).line(key.split(".")[0]),
                         f"stale: {key} {day.isoformat()}, {ago} days ago, more than {o.stale_days}",
                     )
         if o.stale_until:
             until = [day for day in map(self.day, self.values_at(tree, o.stale_until)) if day is not None]
             if until and min(until) <= self.today:
                 report(
-                    self.key_line(front, o.stale_until.split(".")[0]),
+                    parse(front).line(o.stale_until.split(".")[0]),
                     f"stale: {o.stale_until} {min(until).isoformat()} passed",
                 )
 
@@ -512,12 +513,12 @@ class Checker:
         first = scanner.rel(earlier[0][1])
         more = f" and {len(earlier) - 1} more" if len(earlier) > 1 else ""
         _, front, _, _ = read_parts(folder.file)
-        value = dict(front_matter_items(front)).get(key) if front else None
+        value = dict(parse(front).items).get(key)
         name = values[level] if level is not None else value if isinstance(value, str) and value else f"no {key}"
         self.add(
             folder,
             shown,
-            self.key_line(front, key),
+            parse(front).line(key),
             f"{name} folder page of {values[earlier[0][0]]} page: {first}{more}",
         )
 
@@ -527,7 +528,7 @@ class Checker:
         if node.file is None:
             return None
         try:
-            items = dict(front_matter_items(read_parts(node.file)[1]))
+            items = dict(parse(read_parts(node.file)[1]).items)
         except ValueError:
             return None
         value = items.get(key)
@@ -543,8 +544,8 @@ class Checker:
         resolve = lambda value: self.names_page(scanner, source, value)
         refs = scanner.refs
         ref = lambda value: refs.is_ref(value) and bool(refs.resolve(value.strip()) or refs.url(value.strip()))
-        for key, message in schema.problems(front_matter_tree(front) if front else {}, path, resolve, ref):
-            report(self.key_line(front, key), message, whole=key is None)
+        for key, message in schema.problems(parse(front).tree, path, resolve, ref):
+            report(parse(front).line(key), message, whole=key is None)
 
     @classmethod
     def names_page(cls, scanner, source, value):
@@ -571,30 +572,17 @@ class Checker:
         if not scanner.matches(source, self.options.max_lines_ignore):
             report(limit + 1, f"{lines} lines, more than {limit}")
 
-    @staticmethod
-    def key_line(front, key):
-        """Line of front matter key, 1 if missing."""
-        return next(
-            (
-                n
-                for n, text in enumerate(front.splitlines(), 1)
-                if key is not None and re.match(rf'[\'"]?{re.escape(key)}[\'"]?:', text)
-            ),
-            1,
-        )
-
     def check_aliases(self, scanner, page, front, report):
         """Aliases page names win over, aliases two pages share."""
-        items = dict(front_matter_items(front)) if front else {}
-        key = "aliases" if "aliases" in items else "alias"
+        key = "aliases" if "aliases" in dict(parse(front).items) else "alias"
         for alias in read_aliases(page.file):
             show = lambda node: scanner.rel(node.file or node.fullpath)
             named = [node for folderless, node in scanner.named(alias) if not folderless and node is not page]
             if named:
-                report(self.key_line(front, key), f"alias {alias}: {show(named[0])} has this name, links lead there")
+                report(parse(front).line(key), f"alias {alias}: {show(named[0])} has this name, links lead there")
             for _, other in scanner.aliases.get(alias.lower(), []):
                 if other is not page:
-                    report(self.key_line(front, key), f"alias {alias}: also alias of {show(other)}")
+                    report(parse(front).line(key), f"alias {alias}: also alias of {show(other)}")
 
     def check_refs(self, scanner, page, front, report):
         """Refs page defines that another definition comes before, refs in its front matter values that
@@ -604,9 +592,9 @@ class Checker:
             return
         for line, message in refs.duplicates(page):
             report(line, message)
-        for key, ref in refs.front_refs(front):
+        for key, ref in refs.front_refs(parse(front)):
             if refs.resolve(ref) is None and refs.url(ref) is None:
-                report(self.key_line(front, key), f"unresolved ref: {ref}")
+                report(parse(front).line(key), f"unresolved ref: {ref}")
 
     def check_file(self, scanner, page, shown):
         report = lambda line, msg, whole=False: self.add(page, shown, line, msg, whole=whole)

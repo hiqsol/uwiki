@@ -6,7 +6,7 @@ import os
 import re
 
 from .config import ConfigError
-from .vault import Filter, Vaults, front_matter_items, read_parts
+from .vault import Filter, Vaults, read_front_matter, read_parts
 
 
 class Index:
@@ -70,7 +70,7 @@ class Index:
                 kept.append(text)
         if "sort" in table:
             key = table["sort"].lstrip("-")
-            values = lambda child: dict(front_matter_items(read_parts(child.fullpath)[1]))
+            values = lambda child: dict(read_front_matter(child.fullpath).items)
             new = sorted(pages.values(), key=lambda child: os.path.basename(child.fullpath))
             new.sort(key=lambda child: str(values(child).get(key, "")), reverse=table["sort"].startswith("-"))
             lines = [*map(line, new), *kept]
@@ -82,7 +82,7 @@ class Index:
         return opening + "".join(f"{text}\n" for text in lines) + closing
 
     def line(self, template, child, page, shown):
-        values = dict(front_matter_items(read_parts(child.fullpath)[1]))
+        values = dict(read_front_matter(child.fullpath).items)
         path = os.path.relpath(child.fullpath, os.path.dirname(page.fullpath)).replace(os.sep, "/")
         values.update(path=path, stem=os.path.splitext(os.path.basename(child.fullpath))[0], title=child.title)
 

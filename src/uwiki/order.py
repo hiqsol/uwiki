@@ -3,7 +3,7 @@
 import os
 
 from .convert import Converter
-from .vault import read_front
+from .vault import read_front_matter
 
 
 class LinkCollector(Converter):
@@ -47,12 +47,11 @@ class LinkCollector(Converter):
         refs = self.scanner.refs
         if node is None or not refs:
             return
-        front = read_front(node.fullpath)
+        front = read_front_matter(node.fullpath)
         for key, ref in refs.front_refs(front):
             found = refs.resolve(ref)
             if found is not None:
-                line = next((n for n, text in enumerate(front.splitlines(), 1) if text.startswith(key + ":")), 1)
-                self.note(found.node, "" if found.anchor == found.node.anchor else ref, line, ref)
+                self.note(found.node, "" if found.anchor == found.node.anchor else ref, front.line(key), ref)
 
     def ref(self, ref, line):
         """A ref links the page defining it, at the ref, unless it is that definition; an external one as a

@@ -2131,6 +2131,48 @@ class WatchTest(unittest.TestCase):
             watch.stop()
 
 
+class FrontMatterTest(unittest.TestCase):
+    """Front matter reads leniently: what is malformed spoils no other key."""
+
+    def parse(self, *lines):
+        from uwiki.frontmatter import parse
+
+        return parse("---\n" + "\n".join(lines) + "\n---\n")
+
+    def test_scalars(self):
+        for value, expected in (
+            ("plain # comment", "plain"),
+            ("a: b", "a: b"),
+            ("'it''s'", "it's"),
+            ('"q # no comment"', "q # no comment"),
+            (">\n  folded\n  lines", "folded lines"),
+            ("|\n  literal\n  lines", "literal\nlines"),
+            ("plain\n  over lines", "plain over lines"),
+            ("", None),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(self.parse("x: 1", f"key: {value}", "y: 2").value("key"), expected)
+
+    def test_a_key_given_twice_has_its_first_value(self):
+        front = self.parse("a: 1", "b: x", "a: 2")
+        self.assertEqual(front.items, [("a", "1"), ("b", "x"), ("a", "1")])
+        self.assertEqual(front.line("a"), 2)
+
+    def test_lists_and_maps(self):
+        front = self.parse(
+            '"a": [x, "y, z"]', "b:", "- 1", "# top", "- 2", "c:", "  - k: v", "    l: {m: n}", "d:", "  e: f"
+        )
+        self.assertEqual(
+            front.tree, {"a": ["x", "y, z"], "b": ["1"], "c": [{"k": "v", "l": {"m": "n"}}], "d": {"e": "f"}}
+        )
+        self.assertEqual(dict(front.items)["d"], ["e: f"])  # as text where no maps are taken
+        self.assertEqual((front.line("a"), front.line("c"), front.line("gone")), (2, 7, 1))
+
+    def test_malformed_lines_end_a_value_only(self):
+        front = self.parse("a: 1", "  more", "bad line", "  lost", "b: 2")
+        self.assertEqual(front.items, [("a", "1 more"), ("b", "2")])
+
+
 class SharedScanTest(unittest.TestCase):
     """The build checks the vault it scanned, reading each page for its links once."""
 

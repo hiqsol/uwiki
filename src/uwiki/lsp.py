@@ -17,7 +17,8 @@ from urllib.parse import quote, unquote, urlparse
 from .check import Checker, CheckOptions
 from .config import Config
 from .convert import Converter
-from .vault import FRONT_MATTER, Vaults, cebabize, read_aliases
+from .frontmatter import split
+from .vault import Vaults, cebabize, read_aliases
 
 HOVER_LINES = 12
 SYMBOL_WIDTH = 60
@@ -31,13 +32,6 @@ def uri_path(uri):
 
 def path_uri(path):
     return "file://" + quote(path)
-
-
-def body(text):
-    """Text after front matter and number of its first line, as read_text gives them for a file."""
-    m = FRONT_MATTER.match(text)
-    front = m[0] if m else ""
-    return text[len(front) :], front.count("\n") + 1
 
 
 def indent(line):
@@ -282,7 +276,7 @@ class Server:
         return source.fullpath if source is not None else None
 
     def body_of(self, file):
-        return body(self.text(file))
+        return split(self.text(file))[1:]
 
     def item_lines(self, file):
         """Line index in file, number path and section keys of every linkable item."""

@@ -17,6 +17,7 @@ from .check import Checker, CheckOptions
 from .config import dumps
 from .convert import Converter
 from .files import replacing
+from .frontmatter import parse
 from .order import Order
 from .source import Source
 from .stats import Stats
@@ -25,8 +26,6 @@ from .vault import (
     Filter,
     Selection,
     cebabize,
-    front_matter_items,
-    front_matter_tree,
     is_generated_markdown,
     read_parts,
     titleize,
@@ -212,9 +211,9 @@ class Builder:
                 continue
             _, front, text, _ = read_parts(node.file)
             path = self.scanner.rel(node.file)
-            meta = dict(self.scanner.config.schema.sort(front_matter_items(front), path))
+            meta = dict(self.scanner.config.schema.sort(parse(front).items, path))
             page = {"path": path, "meta": meta}
-            nested = {key: value for key, value in front_matter_tree(front).items() if value != meta.get(key)}
+            nested = {key: value for key, value in parse(front).tree.items() if value != meta.get(key)}
             if nested:
                 page["nested"] = nested
             _, rest = self.issues_of(node)
@@ -244,7 +243,7 @@ class Builder:
         ref: [href, title, done], title and done of a definition the build shows, an external ref's url
         with the anchor of its definition after them if the build shows one."""
         refs = self.scanner.refs
-        for _, ref in refs.front_refs(front):
+        for _, ref in refs.front_refs(parse(front)):
             found = refs.resolve(ref)
             found = found if found is not None and self.inside(found.node) else None
             if refs.url(ref):

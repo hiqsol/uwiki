@@ -12,7 +12,7 @@ A line rewrapping leaves as is, e.g. a long URL, is not reported.
 import re
 
 from .convert import Converter
-from .vault import FRONT_MATTER
+from .frontmatter import split
 
 WIDTH = 70
 TOKEN = re.compile(r"(?:\[\[[^\]]*\]\]|(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)|[^\s`\[]+|\[|`+)+")
@@ -63,11 +63,11 @@ def wrap(head, cont, words, width):
 
 def rewrap(text, width=WIDTH):
     """Returns rewrapped text and numbers of the overlong lines it rewrapped."""
-    m = FRONT_MATTER.match(text)
-    if not m and text.startswith("---\n"):
+    front, _, _ = split(text)
+    if not front and text.startswith("---\n"):
         return text, []  # unclosed front matter: all of the page may be it
     src = text.split("\n")
-    i = m[0].count("\n") if m else 0
+    i = front.count("\n")
     out, long = src[:i], []
     code = [False] * i + [c for _, c in Converter.fenced(src[i:])]
     while i < len(src):

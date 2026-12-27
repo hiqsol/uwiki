@@ -292,7 +292,7 @@ class Schema:
         return sorted(items, key=lambda item: order.get(item[0], len(order)))
 
     def problems(self, tree, path, resolve=None, ref=None):
-        """(key, message) for front matter of page at path, as front_matter_tree gives it,
+        """(key, message) for front matter of page at path, as frontmatter reads its tree,
         key is the top level key the problem is at, None for missing ones;
         resolve tells whether a value names a page, ref whether it is a ref leading somewhere,
         without them any value does."""

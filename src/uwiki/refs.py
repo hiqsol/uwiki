@@ -22,7 +22,8 @@ import re
 from dataclasses import dataclass
 
 from .config import ConfigError
-from .vault import front_matter_items, front_matter_tree, read_parts
+from .frontmatter import parse
+from .vault import read_parts
 
 
 @dataclass
@@ -160,14 +161,10 @@ class Refs:
         except (OSError, UnicodeDecodeError):
             return []
         res = []
-        for n, line in enumerate(front.splitlines()):
-            if re.match(r"id:", line):
-                for key, value in front_matter_items(front):
-                    if key == "id":
-                        for v in value if isinstance(value, list) else [value]:
-                            if self.is_ref(v):
-                                res.append(Definition(v.strip(), node, n + 1, node.anchor, node.title))
-                break
+        ids = dict(parse(front).items).get("id")
+        for id in ids if isinstance(ids, list) else [ids]:
+            if self.is_ref(id):
+                res.append(Definition(id.strip(), node, parse(front).line("id"), node.anchor, node.title))
         fence = None
         for n, line in enumerate(text.splitlines(), start):
             f = self.FENCE.match(line)
@@ -197,8 +194,8 @@ class Refs:
         return text if len(text) <= 160 else text[:159].rstrip() + "…"
 
     def front_refs(self, front):
-        """(top level key, ref) for refs in front matter text values, nested ones too, `id` ones define."""
-        if not self or not front or not self.quick.search(front):
+        """(top level key, ref) for refs in FrontMatter text values, nested ones too, `id` ones define."""
+        if not self:
             return []
         res = []
 
@@ -212,7 +209,7 @@ class Refs:
             elif isinstance(value, str):
                 res.extend((key, m[0]) for m in self.finditer(value))
 
-        for key, value in front_matter_tree(front).items():
+        for key, value in front.tree.items():
             if key != "id":
                 walk(key, value)
         return res
