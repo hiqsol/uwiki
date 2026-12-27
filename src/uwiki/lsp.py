@@ -517,9 +517,9 @@ class Server:
 
     def references(self, node, heading, item):
         """Lines linking to a page, to a heading of it or to an item, the latter in any section key it has."""
-        keys = None
-        if item:
-            file = self.file(node)
+        keys = [section_key(heading)]
+        file = self.file(node) if item else None  # none for a folder without a page
+        if file:
             keys = next((k for _, p, k in self.item_lines(file) if p == item and section_key(heading) in k), [])
         res = []
         for page in sorted(set(self.pages.values()), key=lambda p: p.source.fullpath if p.source else ""):

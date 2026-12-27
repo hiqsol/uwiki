@@ -2786,6 +2786,16 @@ class LspTest(unittest.TestCase):
         res = self.lsp.at("textDocument/references", "Star.md", 3, 0, context={"includeDeclaration": False})
         self.assertEqual([(r["uri"].rsplit("/", 1)[-1], r["range"]["start"]["line"]) for r in res], [("index.md", 0)])
 
+    def test_references_of_an_item_of_a_folder_without_a_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(os.path.join(tmp, "README.md"), "See [[sub#2]].\n")
+            write(os.path.join(tmp, "sub", "A.md"), "Text.\n")
+            lsp = Lsp(tmp)
+            lsp.open("README.md")
+            res = lsp.at("textDocument/references", "README.md", 0, 7, context={"includeDeclaration": False})
+            lsp.close()
+        self.assertEqual([r["range"]["start"]["line"] for r in res], [0])
+
     def test_outline_nests_items_under_headings(self):
         self.lsp.open("Star.md")
         res = self.lsp.request("textDocument/documentSymbol", {"textDocument": {"uri": self.lsp.uri("Star.md")}})
