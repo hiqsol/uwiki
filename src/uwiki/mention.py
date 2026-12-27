@@ -1,14 +1,10 @@
 """Plain text mentions of page titles and aliases, as `check --mentions` warns about them and `link` links them."""
 
-import os
 import re
 from dataclasses import dataclass
 
-from .config import Config
 from .convert import Converter
 from .index import Index
-from .order import Links
-from .refs import Refs
 from .vault import read_aliases
 from .wrap import WIDTH, rewrap
 
@@ -37,7 +33,7 @@ class Mentions:
 
     def __init__(self, scanner, ignore=(), min_length=3, ignore_case=False):
         self.scanner = scanner
-        self.refs = Refs.of(scanner)
+        self.refs = scanner.refs
         self.ignore_case = ignore_case
         ignored = {term.lower() for term in ignore}  # in any case, as terms match: CLAUDE.md is no Claude
         exact, plural = {}, {}  # term in lower case: (node, term as written, name a link takes)
@@ -110,10 +106,10 @@ class Mentions:
                     continue
                 yield Mention(start - 1 + n, m.start(), m.end(), m[0], node, term, name, node is page)
 
-    def unlinked(self, page, links, every=False, own=False):
+    def unlinked(self, page, every=False, own=False):
         """Mentions to link: the first one of each page the page does not link yet, by name or path, or every one
         with every; with own also mentions of the page itself."""
-        linked, seen = set() if every else set(links.targets(page)), set()
+        linked, seen = set() if every else set(self.scanner.links.targets(page)), set()
         for mention in self.find(page, own):
             if not mention.own:
                 if mention.node in linked or mention.node in seen:
@@ -238,18 +234,13 @@ def link_mentions(
     of each page a page does not link yet, every one with every, as check warns about them; with self_bold makes
     mentions of the page itself bold, rewraps lines longer than width, yields path shown and its changed lines as
     (line number, old, new); dry run writes nothing."""
-    mentions, configs, links = {}, {}, {}
+    mentions = {}
     for scanner, page, shown in vaults.files():
         if scanner not in mentions:
             mentions[scanner] = Mentions(scanner, ignore, min_length, ignore_case)
-            configs[scanner] = Config.load(scanner.path)
-            links[scanner] = Links(scanner)
-        if page.source is None:
+        if page.source is None or scanner.matches(page, exclude):
             continue
-        path = os.path.relpath(page.source.fullpath, scanner.path).replace(os.sep, "/")
-        if configs[scanner].matches(path, exclude):
-            continue
-        found = list(mentions[scanner].unlinked(page, links[scanner], every, own=self_bold))
+        found = list(mentions[scanner].unlinked(page, every, own=self_bold))
         if not found:
             continue
         with open(page.source.fullpath, encoding="utf-8") as f:

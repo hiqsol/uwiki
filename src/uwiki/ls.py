@@ -4,7 +4,6 @@ import os
 import re
 
 from .convert import Converter
-from .refs import Refs
 from .vault import Filter, Vaults, read_text
 
 
@@ -65,7 +64,7 @@ class Listing:
         what agents grep to find where `doc:245` leads."""
         res = []
         for scanner, page, shown in self.entries():
-            refs = Refs.of(scanner)
+            refs = scanner.refs
             if refs and page.source is not None:
                 res += [f"{d.ref}\t{shown}:{d.line}\t{d.text}" for d in refs.defined(page, page.source.fullpath)]
         return res

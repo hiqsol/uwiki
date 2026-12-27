@@ -18,10 +18,10 @@ A lowercase letter ending an id right after a digit is a point: `**I:75a.**` def
 links there, else to I:75, which its first point defines when nothing else does.
 """
 
-import os
 import re
 from dataclasses import dataclass
 
+from .config import ConfigError
 from .vault import front_matter_items, front_matter_tree, read_parts
 
 
@@ -49,31 +49,31 @@ class Refs:
         r"|\|[ \t]*)\*\*)"
     )
 
-    def __init__(self, table=None, path=None):
+    def __init__(self, table=None, path=None, scanner=None):
         table = table or {}
         if not isinstance(table, dict):
-            raise ValueError(f"{path}: refs should be a table of prefixes")  # noqa: TRY004  config errors are ValueError
+            raise ConfigError(f"{path}: refs should be a table of prefixes")
         self.urls = {}  # prefix: url template or None
         self.ids = {}  # prefix: regex its ids fully match, if given
         for prefix, spec in table.items():
             if not prefix or re.match(r"\w", prefix[-1]):
-                raise ValueError(f'{path}: refs."{prefix}": a prefix ends in its separator, as "P:" or "HQD-"')
+                raise ConfigError(f'{path}: refs."{prefix}": a prefix ends in its separator, as "P:" or "HQD-"')
             if (
                 not isinstance(spec, dict)
                 or set(spec) - {"url", "id"}
                 or not all(isinstance(spec.get(k, ""), str) for k in ("url", "id"))
             ):
-                raise ValueError(
+                raise ConfigError(
                     f'{path}: refs."{prefix}" should be a table, with url = "...{{id}}" and id = "regex" if any'
                 )
             if "id" in spec:
                 try:
                     self.ids[prefix] = re.compile(spec["id"])
                 except re.error as e:
-                    raise ValueError(f'{path}: refs."{prefix}".id: {e}') from e
+                    raise ConfigError(f'{path}: refs."{prefix}".id: {e}') from e
             url = spec.get("url")
             if url is not None and "{id}" not in url:
-                raise ValueError(f'{path}: refs."{prefix}".url should have {{id}} in it')
+                raise ConfigError(f'{path}: refs."{prefix}".url should have {{id}} in it')
             self.urls[prefix] = url
         alternatives = "|".join(map(re.escape, sorted(self.urls, key=len, reverse=True)))
         self.pattern = re.compile(f"{self.BEFORE}({alternatives})({self.ID})") if self.urls else None
@@ -82,26 +82,10 @@ class Refs:
         self.quick = re.compile(alternatives) if self.urls else None  # most lines have no prefix at all
         self._definitions = None
         self._points = {}  # ref: its first point's definition
-        self.scanner = None
+        self.scanner = scanner
 
     def __bool__(self):
         return bool(self.urls)
-
-    @classmethod
-    def of(cls, scanner):
-        """Refs of the vault scanner scans, as its config gives them, read once."""
-        refs = getattr(scanner, "_refs", None)
-        if refs is None:
-            from .config import Config, ConfigError
-
-            config = Config.load(scanner.path)
-            try:
-                refs = cls(config.data.get("refs"), config.path)
-            except ValueError as e:
-                raise ConfigError(str(e)) from e
-            refs.scanner = scanner
-            scanner._refs = refs
-        return refs
 
     def finditer(self, text):
         """Refs in text outside code, links, tags and URLs, as matches: [1] prefix, [2] id, [0] the ref."""
@@ -240,6 +224,6 @@ class Refs:
             for d in found[1:]:
                 if d.node is node:
                     first = found[0]
-                    where = os.path.relpath(first.node.file, self.scanner.path).replace(os.sep, "/")
+                    where = self.scanner.rel(first.node.file)
                     res.append((d.line, f"ref {ref} defined again, first at {where}:{first.line}"))
         return res

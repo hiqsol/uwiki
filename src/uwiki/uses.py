@@ -2,15 +2,12 @@
 
 import os
 
-from .order import Links
-
 
 class Uses:
     """Attachments of vaults with the pages referencing each, files no page references with none."""
 
-    def __init__(self, vaults, links=None):
+    def __init__(self, vaults):
         self.vaults = vaults
-        self.links = {} if links is None else links  # scanner: links of its pages
         self.pages = {}  # scanner: {path: pages referencing it}
         self.shown = {}  # scanner: prefix its files are shown with, as its pages are
 
@@ -20,10 +17,8 @@ class Uses:
             rel = os.path.relpath(page.source.fullpath, scanner.path)
             if scanner not in self.shown and shown.endswith(rel):
                 self.shown[scanner] = shown[: len(shown) - len(rel)]
-            if scanner not in self.links:
-                self.links[scanner] = Links(scanner)
             try:
-                files = self.links[scanner].files(page)
+                files = scanner.links.files(page)
             except OSError:
                 continue
             for path in files:

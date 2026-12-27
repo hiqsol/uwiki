@@ -14,11 +14,10 @@ from urllib.parse import quote
 from . import __version__
 from .attachments import Attachments, Copies, FileOptions, FilesError, Remote, folder_name
 from .check import Checker, CheckOptions
-from .config import Config, dumps
+from .config import dumps
 from .convert import Converter
 from .files import replacing
-from .order import Links, Order
-from .refs import Refs
+from .order import Order
 from .source import Source
 from .stats import Stats
 from .vault import (
@@ -104,20 +103,8 @@ class Builder:
         self.build_id = build_id
         self.problems = {}
         self.issues = issues or {}  # real path of page file: issues check reports
-        self.links = Links(self.scanner)
-        self.order = Order(self.scanner, self.links)
+        self.order = Order(self.scanner)
         self._backlinks = None
-        self._config = None
-
-    @property
-    def config(self):
-        if self._config is None:
-            self._config = Config.load(self.scanner.path)
-        return self._config
-
-    @property
-    def schema(self):
-        return self.config.schema
 
     def inside(self, node):
         return self.selection.inside(node)
@@ -150,7 +137,7 @@ class Builder:
             for source, body in self.nodes():
                 if not body:
                     continue
-                for target, heading, _, ref in self.links.of(source):
+                for target, heading, _, ref in self.scanner.links.of(source):
                     if target is source:
                         continue
                     if ref:
@@ -209,9 +196,6 @@ class Builder:
             f"<div>{''.join(links)}</div></details>"
         )
 
-    def path(self, node):
-        return os.path.relpath(node.file, self.scanner.path).replace(os.sep, "/")
-
     def data(self, nodes):
         """What the page filters, counts and shows beside page titles by: front matter keys listing values
         in schema order, built pages by anchor with vault path, top level front matter in schema order with
@@ -227,8 +211,8 @@ class Builder:
             if not body or node.file is None:
                 continue
             _, front, text, _ = read_parts(node.file)
-            path = self.path(node)
-            meta = dict(self.schema.sort(front_matter_items(front), path))
+            path = self.scanner.rel(node.file)
+            meta = dict(self.scanner.config.schema.sort(front_matter_items(front), path))
             page = {"path": path, "meta": meta}
             nested = {key: value for key, value in front_matter_tree(front).items() if value != meta.get(key)}
             if nested:
@@ -246,7 +230,7 @@ class Builder:
             page.update(self.named(node, path))
             pages[node.anchor] = page
             self.front_refs(front, refs)
-        data = {"facets": list(self.schema.facets().items()), "pages": pages, "backlinks": backlinks}
+        data = {"facets": list(self.scanner.config.schema.facets().items()), "pages": pages, "backlinks": backlinks}
         if backrefs:
             data["backrefs"] = backrefs
         if refs:
@@ -259,7 +243,7 @@ class Builder:
         """Refs in front matter values with where they lead, the page links them as the text does:
         ref: [href, title, done], title and done of a definition the build shows, an external ref's url
         with the anchor of its definition after them if the build shows one."""
-        refs = Refs.of(self.scanner)
+        refs = self.scanner.refs
         for _, ref in refs.front_refs(front):
             found = refs.resolve(ref)
             found = found if found is not None and self.inside(found.node) else None
@@ -354,10 +338,10 @@ class Builder:
 
     def html_config(self):
         """Vault config file as it is, for the config window of the help."""
-        config = self.config
+        config = self.scanner.config
         if not config.path:
             return "<h2>Config</h2><p>none: no <code>uwiki.toml</code> nor <code>[tool.uwiki]</code> in <code>pyproject.toml</code></p>"
-        shown = os.path.relpath(config.path, self.scanner.path).replace(os.sep, "/")
+        shown = self.scanner.rel(config.path)
         return (
             f'<h2>{html.escape(shown)}</h2><pre><code class="language-toml">{html.escape(config.text())}</code></pre>'
         )
@@ -441,14 +425,13 @@ class Build:
             raise UsageError(str(e)) from e
         scanner = self.selection.scanner
         self.title = self.given_title or self.selection.index_title() or self.name
-        scanner.root.default_title = self.title
         self.warnings = [os.path.join(self.selection.shown_root, w) for w in scanner.warnings]
         return self.selection
 
     def check(self, selection):
         """What check with the vault config reports for the built pages, by real path of page file."""
-        options = CheckOptions.from_values(Config.load(selection.scanner.path).options("check", ()))
-        checker = Checker(self.paths, self.include, self.exclude, options)
+        options = CheckOptions.from_values(selection.scanner.config.options("check", ()))
+        checker = Checker(self.paths, options=options, vaults=selection.vaults)
         try:
             checker.check()
         except (OSError, ValueError):
@@ -460,10 +443,8 @@ class Build:
 
     def settings(self, selection):
         """Options the build runs with, config defaults and command line merged, paths from the vault root."""
-        root = selection.scanner.path
-        rel = lambda path: os.path.relpath(os.path.abspath(path), root).replace(os.sep, "/")
         return {
-            "paths": [rel(p) for p in self.paths],
+            "paths": [selection.scanner.rel(p) for p in self.paths],
             "title": self.title,
             "include": self.include,
             "exclude": self.exclude,
@@ -498,6 +479,7 @@ class Build:
         selection = self.scan()
         build_id = str(time.time_ns())
         issues = self.check(selection) if "html" in self.outputs else {}
+        selection.scanner.root.default_title = self.title  # after check, to which the root folder has no name
         files = Attachments(
             selection.scanner.path,
             os.path.dirname(self.main_output),

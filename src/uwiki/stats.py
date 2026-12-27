@@ -6,7 +6,6 @@ import re
 from .attachments import show_size
 from .convert import Converter
 from .files import kind
-from .order import Links
 from .uses import Uses
 from .vault import Filter, Vaults, read_parts
 
@@ -25,19 +24,18 @@ class Stats:
         self.by = by
         self.pages = []
         self.incoming = {}  # page file: links to it from counted pages
-        self.links = {}  # scanner: links of its pages
         self.files = []  # (shown path, pages referencing it, size) of attachments
 
     def collect(self):
+        scanners = {}
         for scanner, page, shown in self.vaults.files():
             self.pages.append(self.count(scanner, page, shown))
-            if scanner not in self.links:
-                self.links[scanner] = Links(scanner)
-            for target, *_ in self.links[scanner].of(page):
+            scanners[scanner] = None
+            for target, *_ in scanner.links.of(page):
                 if target.source and target.source is not page.source:
                     self.incoming[target.source.fullpath] = self.incoming.get(target.source.fullpath, 0) + 1
-        self.files = Uses(self.vaults, self.links).collect().files()
-        orphans = {page.source.fullpath for links in self.links.values() for page in links.orphans() if page.source}
+        self.files = Uses(self.vaults).collect().files()
+        orphans = {page.source.fullpath for scanner in scanners for page in scanner.links.orphans() if page.source}
         for page in self.pages:
             page["incoming"] = self.incoming.get(page["file"], 0)
             page["orphan"] = page["file"] in orphans

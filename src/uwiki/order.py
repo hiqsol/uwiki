@@ -3,7 +3,6 @@
 import os
 
 from .convert import Converter
-from .refs import Refs
 from .vault import read_front
 
 
@@ -45,11 +44,12 @@ class LinkCollector(Converter):
         """Refs in front matter values link the pages defining them, at the key's line, external ones as
         backrefs only, see Links.targets."""
         node = self.page.source
-        if node is None or not self.refs:
+        refs = self.scanner.refs
+        if node is None or not refs:
             return
         front = read_front(node.fullpath)
-        for key, ref in self.refs.front_refs(front):
-            found = self.refs.resolve(ref)
+        for key, ref in refs.front_refs(front):
+            found = refs.resolve(ref)
             if found is not None:
                 line = next((n for n, text in enumerate(front.splitlines(), 1) if text.startswith(key + ":")), 1)
                 self.note(found.node, "" if found.anchor == found.node.anchor else ref, line, ref)
@@ -57,7 +57,7 @@ class LinkCollector(Converter):
     def ref(self, ref, line):
         """A ref links the page defining it, at the ref, unless it is that definition; an external one as a
         backref only, see Links.targets."""
-        found = self.refs.resolve(ref)
+        found = self.scanner.refs.resolve(ref)
         if found is not None and not self.defines(found, line):
             self.note(found.node, "" if found.anchor == found.node.anchor else ref, line, ref)
         return super().ref(ref, line)
@@ -68,7 +68,8 @@ class LinkCollector(Converter):
 
 
 class Links:
-    """Links of vault pages, read once: folder page links are its folder's."""
+    """Links of vault pages, read once: folder page links are its folder's. A vault has its own, `scanner.links`,
+    check puts in what it read."""
 
     def __init__(self, scanner):
         self.scanner = scanner
@@ -98,7 +99,7 @@ class Links:
     def targets(self, node):
         """Pages and folders node links to, in order of first link; an external ref leads outside the vault,
         not to the page defining it."""
-        refs = Refs.of(self.scanner)
+        refs = self.scanner.refs
         return list(dict.fromkeys(target for target, _, _, ref in self.of(node) if not (ref and refs.external(ref))))
 
     def reach(self):
@@ -142,9 +143,8 @@ class Order:
     Link to a page inside a subfolder counts for the subfolder, a subfolder links what its folder page does.
     """
 
-    def __init__(self, scanner, links=None):
-        self.scanner = scanner
-        self.links = links or Links(scanner)
+    def __init__(self, scanner):
+        self.links = scanner.links
         self.cache = {}
 
     def children(self, folder):

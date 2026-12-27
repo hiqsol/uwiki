@@ -2131,6 +2131,54 @@ class WatchTest(unittest.TestCase):
             watch.stop()
 
 
+class SharedScanTest(unittest.TestCase):
+    """The build checks the vault it scanned, reading each page for its links once."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.vault = os.path.join(self.tmp.name, "wiki")
+        write(os.path.join(self.vault, "README.md"), "See [[A]].\n")
+        write(os.path.join(self.vault, "A.md"), "Our wiki and [[B]], [[Gone]].\n")
+        write(os.path.join(self.vault, "B.md"), "---\naliases: [Bee]\n---\n1. **Bee** one\n2. two\n")
+        write(os.path.join(self.vault, "uwiki.toml"), "[check]\nmentions = true\norphans = true\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def build(self, *args):
+        res = run("build", self.vault, "-o", os.path.join(self.tmp.name, "out.html"), *args)
+        return res, read(os.path.join(self.tmp.name, "out.html"))
+
+    def test_root_page_without_title_is_no_mention_by_the_title_of_the_build(self):
+        res, html = self.build("--title", "Wiki")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('data-title="Wiki"', html)  # the root page takes the title of the build
+        self.assertIn("unresolved link: [[Gone]]", html)
+        self.assertNotIn("unlinked mention", html)
+        self.assertNotIn("unlinked mention", run("check", self.vault).stdout)
+
+    def test_each_page_is_read_for_links_once(self):
+        from uwiki.order import LinkCollector
+
+        collected = []
+        init = LinkCollector.__init__
+
+        def counted(collector, page, scanner):
+            collected.append(page.name)
+            init(collector, page, scanner)
+
+        with mock.patch.object(LinkCollector, "__init__", counted):
+            res, html = self.build()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(sorted(collected), ["A", "B", "wiki"])
+        self.assertIn('<a id="b--bee"></a>', html)  # an alias leads to the item it is bold in
+
+    def test_wrong_schema_leaves_markdown_builds_alone(self):
+        write(os.path.join(self.vault, "uwiki.toml"), '[schema]\nstatus = "color"\n')
+        res = run("build", self.vault, "-o", os.path.join(self.tmp.name, "out.md"))
+        self.assertEqual((res.returncode, res.stderr), (0, ""))
+
+
 class WatchersTest(unittest.TestCase):
     def test_first_is_called_once_after_the_first_good_build(self):
         """serve --open opens the page once there is one."""

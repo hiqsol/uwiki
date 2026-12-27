@@ -9,11 +9,8 @@ from urllib.parse import unquote
 
 from . import files
 from .attachments import parse_size, show_size
-from .config import Config
-from .convert import Converter
 from .mention import Mentions
-from .order import Links
-from .refs import Refs
+from .order import LinkCollector
 from .uses import Uses
 from .vault import Filter, Scanner, Vaults, front_matter_items, front_matter_tree, read_aliases, read_parts
 
@@ -72,7 +69,7 @@ class Issue:
         return f"{self.shown}{line}: {'warning: ' if self.warning else ''}{self.message}"
 
 
-class CheckConverter(Converter):
+class CheckConverter(LinkCollector):
     """Converts page like renderer does, reports what would render broken."""
 
     NUMBERED = re.compile(r"^([ \t]*)(\d+)\. ")
@@ -84,7 +81,6 @@ class CheckConverter(Converter):
         self.warn = warn
         self.options = options
         self.used = used  # attachments pages checked so far reference
-        self.mode = "md"
         self.lists = []  # [indent, last number] of open numbered lists, outermost first
         self.blank = False
 
@@ -120,7 +116,7 @@ class CheckConverter(Converter):
         return super().file_src(path, image)
 
     def check_attachment(self, path):
-        rel = os.path.relpath(path, self.scanner.path).replace(os.sep, "/")
+        rel = self.scanner.rel(path)
         if files.is_lfs_pointer(path):
             self.report(self.line, f"Git LFS pointer, not the file: {rel}")
         limit = self.options.max_file_size
@@ -174,13 +170,9 @@ class CheckConverter(Converter):
 
     def ref(self, ref, line):
         """Ref the vault defines, else one with a url."""
-        if self.refs.resolve(ref) is None and self.refs.url(ref) is None:
+        if self.scanner.refs.resolve(ref) is None and self.scanner.refs.url(ref) is None:
             self.report(line, f"unresolved ref: {ref}")
         return super().ref(ref, line)
-
-    def embed_note(self, text):
-        self.check_link(text)
-        return ""
 
     def check_link(self, text):
         name, heading, item, _ = self.parse_target(text)
@@ -248,13 +240,11 @@ class Checker:
     CODE_SPAN = re.compile(r"(`+)([^`\n]+?)\1(?!`)")
     CODE_PATH = re.compile(r"[\w.-]+(?:/[\w.-]+)*/?")
 
-    def __init__(self, paths, include=(), exclude=(), options=None, today=None):
-        self.vaults = Vaults(paths, Filter(include, exclude))
+    def __init__(self, paths, include=(), exclude=(), options=None, today=None, vaults=None):
+        self.vaults = vaults or Vaults(paths, Filter(include, exclude))
         self.options = options or CheckOptions()
         self.issues = []
-        self.links = {}  # scanner: links of its pages
         self.checked = {}  # checked page: (scanner, path to show)
-        self.configs = {}  # scanner: its vault config
         self.today = today or datetime.now(UTC).date()
         self.edges = {}  # (page, key): pages its page valued key names
         self.used = {}  # scanner: attachments the checked pages reference
@@ -290,11 +280,11 @@ class Checker:
         """Page valued front matter keys naming each other back, `[check] inverse.supersedes = "superseded_by"`:
         a page one key of a page names, names that page in the other key, both ways."""
         for page, (scanner, shown) in self.checked.items():
-            for key, back in self.config(scanner).inverse.items():
+            for key, back in scanner.config.inverse.items():
                 for there, here in ((key, back), (back, key)):
                     for target in self.named_by(scanner, page, there):
                         if page not in self.named_by(scanner, target, here):
-                            path = os.path.relpath(target.file, scanner.path).replace(os.sep, "/")
+                            path = scanner.rel(target.file)
                             front = read_parts(page.source.fullpath)[1]
                             self.add(
                                 page,
@@ -310,13 +300,12 @@ class Checker:
             for page, (scanner, shown) in self.checked.items():
                 cycle = self.cycle(scanner, page, key)
                 if cycle:
-                    show = lambda node, root=scanner.path: os.path.relpath(node.file, root).replace(os.sep, "/")
                     front = read_parts(page.source.fullpath)[1]
                     self.add(
                         page,
                         shown,
                         self.key_line(front, key),
-                        f"{key} chain leads back to it: {' -> '.join(show(node) for node in cycle)}",
+                        f"{key} chain leads back to it: {' -> '.join(scanner.rel(node.file) for node in cycle)}",
                     )
 
     def cycle(self, scanner, page, key):
@@ -403,8 +392,8 @@ class Checker:
         """Code spans naming a path, ending in `.md` or holding a `/`, in pages a `[check.code-paths]` glob
         matches, name a file or folder in the folder it gives: pages shown as text, not linked, still point
         where they say."""
-        config = self.config(scanner)
-        bases = [base for glob, base in config.code_paths.items() if self.matches(scanner, source, [glob])]
+        config = scanner.config
+        bases = [base for glob, base in config.code_paths.items() if scanner.matches(source, [glob])]
         if not bases:
             return
         folder = os.path.dirname(config.path)
@@ -433,13 +422,13 @@ class Checker:
         link, or every one with mentions_every; pages a mentions_exclude glob matches have none."""
         mentions = {}
         for page, (scanner, shown) in self.checked.items():
-            if self.matches(scanner, page.source, self.options.mentions_exclude):
+            if scanner.matches(page, self.options.mentions_exclude):
                 continue
             if scanner not in mentions:
                 o = self.options
                 mentions[scanner] = Mentions(scanner, o.mentions_ignore, o.mentions_min_length, o.mentions_ignore_case)
             for mention in mentions[scanner].unlinked(
-                page, self.vault_links(scanner), self.options.mentions_every, own=self.options.mentions_self_bold
+                page, self.options.mentions_every, own=self.options.mentions_self_bold
             ):
                 if mention.own:
                     self.add(page, shown, mention.line + 1, f"own term not bold: {mention.text}", True)
@@ -470,7 +459,7 @@ class Checker:
 
     def check_unused_files(self):
         """Attachments of the vault no checked page references, by name or path, as `path: unused file`."""
-        files = Uses(self.vaults, self.links).collect().files()
+        files = Uses(self.vaults).collect().files()
         self.issues += [
             Issue(os.path.realpath(shown), shown, 0, "unused file") for shown, pages, _ in files if not pages
         ]
@@ -481,24 +470,15 @@ class Checker:
             folder = page.folder
             if folder is None or folder.page is None or page is scanner.root:
                 continue
-            if page not in self.targets(scanner, folder):
+            if page not in scanner.links.targets(folder):
                 self.add(page, shown, 1, f"not listed in {folder.page.name}.md", True, whole=True)
-
-    def vault_links(self, scanner):
-        if scanner not in self.links:
-            self.links[scanner] = Links(scanner)
-        return self.links[scanner]
-
-    def targets(self, scanner, page):
-        """Pages and folders page links to, as build and its reading order see them."""
-        return self.vault_links(scanner).targets(page)
 
     def check_orphans(self):
         """Pages no chain of links leads to from the root folder page, naming the reason."""
         vaults = {}
         for page, (scanner, shown) in self.checked.items():
             if scanner not in vaults:
-                vaults[scanner] = self.vault_links(scanner).orphans()
+                vaults[scanner] = scanner.links.orphans()
             reason = vaults[scanner].get(page)
             if reason:
                 self.add(page, shown, 1, f"orphan page: {reason}", whole=True)
@@ -508,16 +488,16 @@ class Checker:
         no later than its pages, by config `[check] layers.KEY = [values in order]`; pages of other values are
         outside layers, links to and from them go unchecked, a folder page outside is later than any layer."""
         for page, (scanner, shown) in self.checked.items():
-            layers = self.config(scanner).layers
+            layers = scanner.config.layers
             if not layers:
                 continue
             for key, values in layers.items():
                 level = self.layer(page, key, values)
                 if level is not None:
-                    for target, _, line, _ in self.vault_links(scanner).of(page):
+                    for target, _, line, _ in scanner.links.of(page):
                         other = self.layer(target, key, values) if target is not page else None
                         if other is not None and other > level:
-                            path = os.path.relpath(target.file, scanner.path).replace(os.sep, "/")
+                            path = scanner.rel(target.file)
                             self.add(page, shown, line, f"{values[level]} page links {values[other]} page: {path}")
                 if page.is_folder and page is not scanner.root:
                     self.check_folder_layer(page, shown, scanner, key, values)
@@ -530,7 +510,7 @@ class Checker:
         earlier = sorted((n, child.file) for n, child in earlier if n is not None and (level is None or n < level))
         if not earlier:
             return
-        first = os.path.relpath(earlier[0][1], scanner.path).replace(os.sep, "/")
+        first = scanner.rel(earlier[0][1])
         more = f" and {len(earlier) - 1} more" if len(earlier) > 1 else ""
         _, front, _, _ = read_parts(folder.file)
         value = dict(front_matter_items(front)).get(key) if front else None
@@ -555,22 +535,14 @@ class Checker:
         found = [values.index(v) for v in (value if isinstance(value, list) else [value]) if v in values]
         return min(found) if found else None
 
-    def config(self, scanner):
-        if scanner not in self.configs:
-            self.configs[scanner] = Config.load(scanner.path)
-        return self.configs[scanner]
-
-    def schema(self, scanner):
-        return self.config(scanner).schema
-
     def check_schema(self, scanner, source, front, report):
         """Front matter keys and values the vault config schema allows, required ones present."""
-        schema = self.schema(scanner)
+        schema = scanner.config.schema
         if schema.empty:
             return
-        path = os.path.relpath(source.fullpath, scanner.path).replace(os.sep, "/")
+        path = scanner.rel(source.fullpath)
         resolve = lambda value: self.names_page(scanner, source, value)
-        refs = Refs.of(scanner)
+        refs = scanner.refs
         ref = lambda value: refs.is_ref(value) and bool(refs.resolve(value.strip()) or refs.url(value.strip()))
         for key, message in schema.problems(front_matter_tree(front) if front else {}, path, resolve, ref):
             report(self.key_line(front, key), message, whole=key is None)
@@ -597,15 +569,8 @@ class Checker:
         lines = text.count("\n") + (not text.endswith("\n") and bool(text))
         if not limit or lines <= limit:
             return
-        if not self.matches(scanner, source, self.options.max_lines_ignore):
+        if not scanner.matches(source, self.options.max_lines_ignore):
             report(limit + 1, f"{lines} lines, more than {limit}")
-
-    def matches(self, scanner, source, globs):
-        """Whether a glob matches the source page's path from the config folder."""
-        if not globs or source is None:
-            return False
-        path = os.path.relpath(source.fullpath, scanner.path).replace(os.sep, "/")
-        return self.config(scanner).matches(path, globs)
 
     @staticmethod
     def key_line(front, key):
@@ -624,7 +589,7 @@ class Checker:
         items = dict(front_matter_items(front)) if front else {}
         key = "aliases" if "aliases" in items else "alias"
         for alias in read_aliases(page.file):
-            show = lambda node: os.path.relpath(node.file or node.fullpath, scanner.path).replace(os.sep, "/")
+            show = lambda node: scanner.rel(node.file or node.fullpath)
             named = [node for folderless, node in scanner.named(alias) if not folderless and node is not page]
             if named:
                 report(self.key_line(front, key), f"alias {alias}: {show(named[0])} has this name, links lead there")
@@ -635,7 +600,7 @@ class Checker:
     def check_refs(self, scanner, page, front, report):
         """Refs page defines that another definition comes before, refs in its front matter values that
         resolve nowhere, as the text's ones do."""
-        refs = Refs.of(scanner)
+        refs = scanner.refs
         if not refs:
             return
         for line, message in refs.duplicates(page):
@@ -667,3 +632,5 @@ class Checker:
         warn = lambda line, msg: self.add(page, shown, line, msg, True)
         converter = CheckConverter(page, scanner, report, warn, self.options, self.used.setdefault(scanner, set()))
         converter.read()
+        converter.front_refs()
+        scanner.links.cache[page] = converter  # its links are read, for no one to read the page again

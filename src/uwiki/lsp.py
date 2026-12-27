@@ -17,9 +17,7 @@ from urllib.parse import quote, unquote, urlparse
 from .check import Checker, CheckOptions
 from .config import Config
 from .convert import Converter
-from .order import Links
-from .refs import Refs
-from .vault import FRONT_MATTER, Filter, Scanner, Vaults, cebabize, read_aliases
+from .vault import FRONT_MATTER, Filter, Vaults, cebabize, read_aliases
 
 HOVER_LINES = 12
 SYMBOL_WIDTH = 60
@@ -61,7 +59,6 @@ class Server:
         self.output = output or sys.stdout.buffer
         self.root = None
         self.scanner = None
-        self.links = None
         self.docs = {}  # path: text of open documents
         self.published = set()  # paths diagnostics were published for
         self.wide = False  # positions count code points, not UTF-16 units
@@ -125,7 +122,7 @@ class Server:
         encodings = params.get("capabilities", {}).get("general", {}).get("positionEncodings", [])
         self.wide = "utf-32" in encodings
         self.scan()
-        triggers = ["[", "#", *sorted({prefix[-1] for prefix in Refs.of(self.scanner).urls})]
+        triggers = ["[", "#", *sorted({prefix[-1] for prefix in self.scanner.refs.urls})]
         return {
             "capabilities": {
                 "positionEncoding": "utf-32" if self.wide else "utf-16",
@@ -176,12 +173,10 @@ class Server:
     def scan(self):
         config = Config.load(self.root)
         options = config.options("check", ())
-        self.scanner = Scanner(
-            self.root, Filter(config.globs(options.get("include", [])), config.globs(options.get("exclude", [])))
+        self.vaults = Vaults(
+            [self.root], Filter(config.globs(options.get("include", [])), config.globs(options.get("exclude", [])))
         )
-        self.scanner.scan()
-        self.pages = self.scanner.pages()
-        self.links = Links(self.scanner)
+        self.scanner, self.pages = self.vaults.vault(self.root)
 
     def node(self, path):
         """Page or folder of a file, a loose page for one the scan does not know."""
@@ -322,17 +317,17 @@ class Server:
 
     def ref_at(self, line, i):
         """Ref around string index with its span, else None."""
-        return next(((m[0], m.span()) for m in Refs.of(self.scanner).finditer(line) if m.start() <= i < m.end()), None)
+        return next(((m[0], m.span()) for m in self.scanner.refs.finditer(line) if m.start() <= i < m.end()), None)
 
     def ref_definition(self, params):
         """Ref at the request position, its span and definition, None if no ref is there."""
         _path, lines, n, i = self.position(params)
         ref = self.ref_at(lines[n] if n < len(lines) else "", i)
-        return ref and (*ref, Refs.of(self.scanner).resolve(ref[0]))
+        return ref and (*ref, self.scanner.refs.resolve(ref[0]))
 
     def ref_lines(self, ref):
         """Locations of a ref in pages, outside code and front matter, its definition too."""
-        refs, res = Refs.of(self.scanner), []
+        refs, res = self.scanner.refs, []
         for file in sorted(self.pages):
             text, start = self.body_of(file)
             for i, line in Converter.prose(text):
@@ -359,7 +354,7 @@ class Server:
         ref = self.ref_definition(params)
         if ref:
             text, span, found = ref
-            url = Refs.of(self.scanner).url(text)
+            url = self.scanner.refs.url(text)
             value = f"**{text}**: {url}" if url else ""
             if found is not None:
                 lines = self.lines(found.node.source.fullpath)
@@ -431,7 +426,7 @@ class Server:
 
     def ref_items(self, lines, n, i, before):
         """Refs the vault defines under the prefix typed before the position, None if none is typed."""
-        refs = Refs.of(self.scanner)
+        refs = self.scanner.refs
         if not refs:
             return None
         m = re.search(f"{refs.BEFORE}({'|'.join(map(re.escape, refs.urls))})[\\w.:-]*$", before)
@@ -557,7 +552,7 @@ class Server:
             keys = next((k for _, p, k in self.item_lines(file) if p == item and section_key(heading) in k), [])
         res = []
         for page in sorted(set(self.pages.values()), key=lambda p: p.source.fullpath if p.source else ""):
-            for target, linked, line, _ in self.links.of(page):
+            for target, linked, line, _ in self.scanner.links.of(page):
                 if target is not node or not self.leads(linked or "", heading, item, keys):
                     continue
                 res.append(self.location(page.source.fullpath, line - 1))
@@ -610,14 +605,8 @@ class Server:
 
     def diagnose(self):
         """Publishes check problems of every page, clears them where none are left."""
-        config = Config.load(self.root)
-        options = config.options("check", ())
-        checker = Checker(
-            [self.root],
-            config.globs(options.get("include", [])),
-            config.globs(options.get("exclude", [])),
-            CheckOptions.from_values(options),
-        )
+        options = CheckOptions.from_values(self.scanner.config.options("check", ()))
+        checker = Checker([self.root], options=options, vaults=self.vaults)
         found = {}
         checker.check()
         for issue in sorted(checker.issues, key=lambda issue: issue.warning):

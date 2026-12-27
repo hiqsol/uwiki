@@ -5,7 +5,7 @@ import itertools
 import os
 import re
 
-from .config import Config, ConfigError
+from .config import ConfigError
 from .vault import Filter, Vaults, front_matter_items, read_parts
 
 
@@ -27,7 +27,6 @@ class Index:
 
     def __init__(self, paths, include=(), exclude=()):
         self.vaults = Vaults(paths, Filter(include, exclude))
-        self.configs = {}
         self.problems = []
 
     def changes(self):
@@ -46,20 +45,18 @@ class Index:
 
     def block(self, match, scanner, folder, page, shown):
         opening, name, body, closing = match.groups()
-        config = self.config(scanner)
+        config = scanner.config
         table = config.data.get("index", {}).get(name, {})
         if not isinstance(table, dict):
             raise ConfigError(f"{config.path}: index.{name} should be a table")
         unknown = set(table) - {"line", "sort", "empty", "exclude"}
         if unknown:
             raise ConfigError(f"{config.path}: unknown option {', '.join(sorted(unknown))} of index.{name}")
-        ignored = [Filter.compile(glob) for glob in table.get("exclude", [])]
         pages = {}
         for child in sorted(folder.children.values(), key=lambda c: c.fullpath):
             if child.is_folder or child is page:
                 continue
-            path = os.path.relpath(child.fullpath, scanner.path).replace(os.sep, "/")
-            if not any(glob.fullmatch(f"{config.prefix}/{path}" if config.prefix else path) for glob in ignored):
+            if not scanner.matches(child, table.get("exclude", [])):
                 pages[os.path.realpath(child.fullpath)] = child
         line = lambda child: self.line(table.get("line", self.LINE), child, page, shown)
         kept, listed, last = [], set(), 0
@@ -112,11 +109,6 @@ class Index:
             and target in (os.path.realpath(child.fullpath), child.file and os.path.realpath(child.file))
             for child in folder.children.values()
         )
-
-    def config(self, scanner):
-        if scanner not in self.configs:
-            self.configs[scanner] = Config.load(scanner.path)
-        return self.configs[scanner]
 
     @staticmethod
     def diff(shown, current, new):

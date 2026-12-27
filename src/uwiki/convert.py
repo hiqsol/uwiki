@@ -9,7 +9,6 @@ from types import MappingProxyType
 from urllib.parse import quote, unquote
 
 from . import files, render
-from .refs import Refs
 from .vault import TITLE, cebabize, read_aliases, read_text, titleize
 
 
@@ -54,6 +53,7 @@ class Converter:
         self._title = ""
         self.shift = 0
         self.item_lines = {}  # line number: (number path, sections whose first list it is in)
+        self.alias_ids = {}  # item page aliases are first bold in: their anchors, `page--alias`
         self.problems = {}  # line number: issues check reports, marked in HTML at their line
         self.media_marks = []  # (HTML, as written) of media the marks in text being converted stand for
 
@@ -69,6 +69,10 @@ class Converter:
             if all(not h or len(h[1]) > level for _, h in self.headings(text)):
                 self.shift = level
         if not self.embedded:
+            for alias in read_aliases(self.page.file):
+                self.alias_ids.setdefault(self.alias_item(node, alias), []).append(
+                    self.heading_anchor(self.page, alias)
+                )
             self.item_lines = {start + i: (path, keys) for i, path, keys in self.list_items(text)}
         return self.process(text, start)
 
@@ -216,17 +220,8 @@ class Converter:
         else:
             anchors = f'<a class="item-anchor" id="{ids[-1]}"></a>'  # the page links it and shows its number
             anchors += "".join(f'<a id="{id}"></a>' for id in ids[:-1])
-        anchors += "".join(f'<a id="{id}"></a>' for id in self.alias_anchors(path, keys[-1]))
+        anchors += "".join(f'<a id="{id}"></a>' for id in self.alias_ids.get((path, keys[-1]), ()))
         return line[: m.end()] + anchors + line[m.end() :]
-
-    def alias_anchors(self, path, key):
-        """Anchors of page aliases item defines in bold, `page--alias`, besides its number ones."""
-        source = self.page.source
-        return [
-            self.heading_anchor(self.page, alias)
-            for alias in read_aliases(self.page.file)
-            if source is not None and self.alias_item(source, alias) == (path, key)
-        ]
 
     def process(self, text, start=1):
         """Text as markdown for the renderer."""
@@ -429,20 +424,16 @@ class Converter:
             return self.scope.files.src(path, image=image and self.mode == "html")
         return quote(os.path.relpath(path, self.outdir).replace(os.sep, "/"))
 
-    @property
-    def refs(self):
-        return Refs.of(self.scanner)
-
     def with_refs(self, text):
         """Text with its refs linked, see ref."""
-        refs = self.refs
+        refs = self.scanner.refs
         if not refs:
             return text
         return refs.sub(lambda m: self.ref(m[0], self.line + m.string.count("\n", 0, m.start())), text)
 
     def ref_target(self, ref):
         """Definition of ref the build shows, else None."""
-        found = self.refs.resolve(ref)
+        found = self.scanner.refs.resolve(ref)
         if found is not None and self.scope and not self.scope.inside(found.node):
             return None
         return found
@@ -464,7 +455,7 @@ class Converter:
         found = self.ref_target(ref)
         if self.mode != "html":
             return ref
-        url = self.refs.url(ref)
+        url = self.scanner.refs.url(ref)
         kind = "ref done" if found is not None and found.done else "ref"
         if url:
             to = f' data-def="{found.anchor}"' if found is not None else ""

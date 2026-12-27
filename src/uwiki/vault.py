@@ -351,8 +351,8 @@ class Page:
     def title(self):
         """Front matter title or leading heading of the page, else its name."""
         if self._title is None:
-            self._title = read_title(self.file) or self.default_title
-        return self._title
+            self._title = read_title(self.file) or ""
+        return self._title or self.default_title
 
     def __repr__(self):
         return f"{type(self).__name__}(name={self.name}, title={self.title}, path={self.path})"
@@ -524,6 +524,8 @@ class Filter:
 
 
 class Scanner:
+    """Vault as scanned, with what its config, pages and links say read once."""
+
     def __init__(self, path, filter=None):
         self.path = path
         self.root = Folder(None, Path(path).name, "", self.path)
@@ -545,6 +547,32 @@ class Scanner:
             self._index(self.root)
             self._alias_symlinks()
             self._assign_anchors()
+
+    @functools.cached_property
+    def config(self):
+        from .config import Config
+
+        return Config.load(self.path)
+
+    @functools.cached_property
+    def refs(self):
+        from .refs import Refs
+
+        return Refs(self.config.data.get("refs"), self.config.path, self)
+
+    @functools.cached_property
+    def links(self):
+        from .order import Links
+
+        return Links(self)
+
+    def rel(self, path):
+        """Vault relative path of a file or folder, with `/`."""
+        return os.path.relpath(path, self.path).replace(os.sep, "/")
+
+    def matches(self, page, globs):
+        """Whether a glob matches the page from the config folder."""
+        return bool(globs) and page.source is not None and self.config.matches(self.rel(page.source.fullpath), globs)
 
     @classmethod
     def from_files(cls, path, files):
@@ -583,7 +611,7 @@ class Scanner:
 
     def files(self):
         """Vault relative paths of pages and attachments."""
-        return sorted(os.path.relpath(f, self.path).replace(os.sep, "/") for f in self.file_paths())
+        return sorted(self.rel(f) for f in self.file_paths())
 
     def _scan_dir(self, folder):
         base = folder.fullpath
@@ -831,7 +859,7 @@ class Vaults:
             scanner, pages = self.vault(self.vault_root(path, common))
             if os.path.isdir(path):
                 files = sorted((p for p in pages if p.startswith(os.path.join(path, ""))), key=Path)
-            elif (self.filter and self.filter.excludes(os.path.relpath(path, scanner.path).replace(os.sep, "/"))) or (
+            elif (self.filter and self.filter.excludes(scanner.rel(path))) or (
                 path.endswith(".md") and path not in pages and is_generated_markdown(path)
             ):
                 files = []
