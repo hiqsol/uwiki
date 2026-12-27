@@ -3555,22 +3555,18 @@ class SiteAttachmentsTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_vault_folders_with_files_and_old_pages_sent_on(self):
-        old = os.path.join(self.pages, "alpha.html")
-        write(old, '<meta name="generator" content="uwiki">old page\n')
+    def test_vault_folders_with_files(self):
         res = run("site", "build", self.site)
         self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(sorted(os.listdir(self.pages)), ["alpha", "beta", "index.html"])  # no other pages beside
         page = read(os.path.join(self.pages, "alpha", "index.html"))
         self.assertIn('<img src="files/pic.png"', page)
         self.assertIn('<a href="files/doc.pdf">doc.pdf</a>', page)
         self.assertTrue(os.path.exists(os.path.join(self.pages, "alpha", "files", "pic.png")))
-        self.assertIn('location.replace("alpha/" + location.search + location.hash)', read(old))
-        self.assertFalse(os.path.exists(os.path.join(self.pages, "beta.html")))  # none before, none now
         write(os.path.join(self.pages, "alpha", "notes.txt"), "mine")
         write(os.path.join(self.site, "site.toml"), '[vaults]\nbeta = "../b"\n')
         self.assertEqual(run("site", "build", self.site).returncode, 0)
         self.assertEqual(os.listdir(os.path.join(self.pages, "alpha")), ["notes.txt"])
-        self.assertFalse(os.path.exists(old))
 
     def test_vault_config_says_where_attachments_go(self):
         write(os.path.join(self.tmp.name, "a", "uwiki.toml"), '[build]\nattachments = "embed"\n')

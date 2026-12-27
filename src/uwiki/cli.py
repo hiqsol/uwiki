@@ -104,7 +104,7 @@ def site(args):
     return site.build()
 
 
-SITE_SETS = {"output", "html", "md"}  # the site writes <out>/<name>.html
+SITE_SETS = {"output", "html", "md"}  # the site writes <out>/<name>/index.html
 
 
 def vault_build(name, path, output, options):
@@ -722,8 +722,8 @@ def parser():
         prog="uwiki site",
         usage="%(prog)s {build,watch} [SITE] | init FOLDER",
         help="build the vaults site.toml lists into one folder with an index page, watch them; init makes a site",
-        description="Site of vaults: site.toml lists them as name = path, each is built into <out>/<name>.html "
-        "for a web server to serve at /<name>, the index of them into <out>/index.html.",
+        description="Site of vaults: site.toml lists them as name = path, each is built into "
+        "<out>/<name>/index.html for a web server to serve at /<name>/, the index of them into <out>/index.html.",
     )
     p.set_defaults(func=site)
     site_commands = p.add_subparsers(dest="site_command", required=True, metavar="command")

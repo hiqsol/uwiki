@@ -154,8 +154,7 @@ docs = { path = "~/src/app/docs", title = "App", exclude = ["drafts"] }
   into `<out>/<name>/files/` as `--attachments copy` does unless its options or its `uwiki.toml` say otherwise,
   its `uwiki.toml` giving defaults, `[build]` and then the vault's own table overriding them,
   and writes `<out>/index.html`; a vault whose folder is missing is skipped with a warning and exit code 1
-- any static server serves it as it is: `/<name>` redirects to `/<name>/`; a page `<out>/<name>.html`
-  of releases before becomes one sending readers there, with their search and anchor
+- any static server serves it as it is: `/<name>` redirects to `/<name>/`
 - removing a vault from the config retires its generated HTML and copies from the same output directory
   on build or watch restart, other files stay
 - `site watch` writes the index, builds every vault, then each again on its change, in one process
