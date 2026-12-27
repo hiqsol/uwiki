@@ -21,11 +21,6 @@ Large photos are shrunk, converted to WebP and given `srcset` widths on copy, as
 Needs an image library, Pillow, as an optional dependency. Done when a copied 4000px JPEG is served
 as WebP widths with the original linked.
 
-## Browser smoke tests
-
-Open a built fixture in a browser and exercise search, deep links and reload.
-Run the smoke tests in CI before expanding the reader's interactions.
-
 ## HTML is a reading IDE
 
 The one page HTML is a lightweight, fast IDE for humans reading a wiki that is the source others,

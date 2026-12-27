@@ -18,3 +18,14 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install markdown-it-py linkify-it-py watchfiles
       - run: python -m unittest discover tests
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install markdown-it-py linkify-it-py watchfiles playwright
+      - run: playwright install --with-deps chromium-headless-shell
+      - run: python tests/browser.py

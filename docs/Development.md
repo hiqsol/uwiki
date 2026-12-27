@@ -7,6 +7,7 @@ in `.config/mise/conf.d/devkit.toml` and `.config/devkit/`; `devkit update` brin
 
 ```
 mise run test                # run tests
+mise run test-browser        # run smoke tests of the page in a browser
 mise run lint                # pages: uwiki check, markdownlint, typos, Vale; repo: hygiene, shellcheck, gitleaks
 mise run fix                 # fix what markdownlint and the hygiene steps can; typos only reports
 mise run links               # external links alive, lychee, on demand
@@ -21,6 +22,9 @@ mise run up                  # install the tagged version with mise
 
 `mise run test` runs the end-to-end suite in `tests/` via uv with `markdown-it-py`, `linkify-it-py`
 and `watchfiles`, its dependencies; tests require them and never skip. CI runs it on Python 3.11 to 3.14.
+`mise run test-browser` builds a small vault and drives its page in headless Chromium, which it downloads,
+via [Playwright](https://playwright.dev/python/): search, filters, deep links, previews, keys and reload.
+Run it after a change of `src/uwiki/assets/`; `CHROMIUM` names another browser binary, CI runs it too.
 The fixture vaults in `tests/fixtures` are left out of the build of this repo by `[tool.uwiki]` in `pyproject.toml`.
 
 ## Lint
