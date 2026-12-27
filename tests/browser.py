@@ -146,6 +146,14 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual((errors, page.locator("mark.hit").count() > 0), ([], True))
         page.close()
 
+    def test_malformed_link_breaks_nothing(self):
+        self.page.evaluate(
+            "document.querySelector('#alpha').insertAdjacentHTML('afterend', '<a id=bad href=\"#%E0\">x</a>')"
+        )
+        self.page.hover("#bad")
+        self.search("status:draft")
+        self.assertEqual(self.shown(), ["alpha", "gamma"])
+
     def test_search(self):
         self.search("zebra")
         self.assertEqual(self.shown(), ["alpha", "beta"])
@@ -203,9 +211,11 @@ class BrowserTest(unittest.TestCase):
 
     def test_metadata_unfolds(self):
         self.page.click("#beta details.metadata summary")
+        self.page.locator("#beta details.metadata table").wait_for()
         self.assertIn("backlink", " ".join(self.texts("#beta details.metadata th")))
         self.assertIn("Alpha", " ".join(self.texts("#beta details.metadata td")))
         self.page.click("#alpha details.front-matter summary")
+        self.page.locator("#alpha details.front-matter table").wait_for()
         rows = self.page.locator("#alpha details.front-matter tr").all_text_contents()
         self.assertEqual(rows, ["statusdraft", "techweb/js, web/css", "seeP:1"])
         self.assertEqual(self.page.locator("#alpha details.front-matter a.ref").count(), 1)
@@ -263,6 +273,19 @@ class BrowserTest(unittest.TestCase):
             self.page.wait_for_timeout(60)
         self.assertEqual((self.place()[0], self.active()), ("delta", ["#delta"]))
         self.assertEqual(self.page.locator("#toc li[data-auto]").count(), 2)  # the branch unfolded for it
+
+    def test_branch_unfolded_for_a_page_folds_when_the_root_is_read(self):
+        self.page.evaluate("document.getElementById('delta').scrollIntoView()")
+        self.page.wait_for_timeout(200)
+        self.assertEqual(self.page.locator("#toc li[data-auto]").count(), 2)
+        self.search("Start")
+        self.assertEqual((self.shown(), self.active()), (["root"], []))
+        self.assertEqual(self.page.locator("#toc li[data-auto]").count(), 0)
+        self.search("")
+        self.page.evaluate("document.getElementById('delta').scrollIntoView()")
+        self.page.wait_for_timeout(200)
+        self.search("nothinglikeit")
+        self.assertEqual(self.page.locator("#toc li[data-auto]").count(), 0)
 
     def test_keys_type_in_the_search_box_and_rest_with_modifiers(self):
         self.page.keyboard.press("/")

@@ -19,30 +19,68 @@
   var problems = document.getElementById("problems");
   var pages = Array.prototype.slice.call(document.querySelectorAll(".content .page"));
   var data = readData();
-  var tocLinks = {};
-  var active = null;
+  var active;  // TOC entry of the page being read, null for the root page or none, undefined till spy finds it
   var sections = null;  // search index, built on first search
   var vocab = new Map();
   var termCache = new Map();
-  var nodes = [];  // page headers in order with their tree, elements and state
+  var nodes = [];  // page headers in order as a tree with their elements and state
+  var built = [];  // nodes of pages, folders without one left out
   var nodeOf = new Map();  // page header: node
   var refs = null;  // page header: links to it and backlink titles naming it, read on first filtering
-  var pageOfId = null;  // id: page header it is under
-  var shownPages = pages;  // page headers in the page, for spy
+  var shownPages = pages;  // page headers in the page
   var marks = [];  // current search marks in content
   var markAt = -1;
 
 
+  var HEADINGS = "h1, h2, h3, h4, h5, h6";
+
+  function el(tag, className, text) {
+    var res = document.createElement(tag);
+    if (className) res.className = className;
+    if (text !== undefined) res.textContent = text;
+    return res;
+  }
+
+  function linkTo(id, className, text) {
+    var a = el("a", className, text);
+    a.href = "#" + id;
+    return a;
+  }
+
+  // id an in-page link leads to, "" for a malformed one
+  function hashId(href) {
+    try {
+      return decodeURIComponent(href.slice(href.indexOf("#") + 1));
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function targetOf(a) {
+    return document.getElementById(hashId(a.getAttribute("href")));
+  }
+
+  // remembered per browser; a browser may deny storage
+  function recall(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // null forgets it
+  function remember(key, value) {
+    try {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    } catch (e) {}
+  }
+
   // images embedded in the HTML are kept once each by id, embeds name theirs in data-asset
   function fillAssets() {
-    var el = document.getElementById("assets");
-    if (!el) return;
-    var assets;
-    try {
-      assets = JSON.parse(el.textContent);
-    } catch (e) {
-      return;
-    }
+    var assets = readJson("assets");
+    if (!assets) return;
     document.querySelectorAll("img[data-asset]").forEach(function (img) {
       var src = assets[img.getAttribute("data-asset")];
       if (src) img.setAttribute("src", src);
@@ -50,11 +88,19 @@
   }
 
   function readData() {
-    var el = document.getElementById("data");
+    return readJson("data") || { facets: [], pages: {}, backlinks: {}, backrefs: {} };
+  }
+
+  function readJson(id) {
+    var script = document.getElementById(id);
+    return script && parseJson(script.textContent);
+  }
+
+  function parseJson(text) {
     try {
-      return JSON.parse(el.textContent);
+      return JSON.parse(text);
     } catch (e) {
-      return { facets: [], pages: {}, backlinks: {}, backrefs: {} };
+      return null;
     }
   }
 
@@ -96,17 +142,13 @@
   // backlinks and backrefs only if any
   function metadataBlock(id, info, links, refLinks, issues) {
     var line = [], b = null;
-    if (issues) {
-      b = document.createElement("b");
-      b.className = issuesKind(issues);
-      b.textContent = plural(issues.children.length, b.className);
-    }
+    if (issues) b = el("b", issuesKind(issues), plural(issues.children.length, issuesKind(issues)));
     if (info) line.push(short(info.tokens || 0) + " tokens");
     if (links.length) line.push(plural(links.length, "backlink"));
     if (refLinks.length) line.push(plural(refLinks.length, "backref"));
     if (info && info.file) line.push(info.file);
     if (!b && !info && !links.length && !refLinks.length) return null;
-    var block = details("metadata"), span = document.createElement("span");
+    var block = details("metadata"), span = el("span");
     block.dataset.page = id;
     if (b) span.appendChild(b);
     span.appendChild(document.createTextNode((b && line.length ? " · " : "") + line.join(" · ")));
@@ -125,8 +167,7 @@
     if (issues) {
       issues = issues.cloneNode(true);
       issues.querySelectorAll("a").forEach(function (a) {
-        var to = decodeURIComponent(a.getAttribute("href").slice(1));
-        if (!document.getElementById(to)) a.setAttribute("href", "#" + id);
+        if (!targetOf(a)) a.setAttribute("href", "#" + id);
       });
       rows.push([plural(issues.children.length, issuesKind(issues)), issues, "issues"]);
     }
@@ -139,12 +180,11 @@
     if (refLinks.length) rows.push([plural(refLinks.length, "backref"), backlinks(refLinks)]);
     if (info && info.file) rows.push(["Filename", info.file]);
     if (info && info.dir) rows.push(["Dir", info.dir]);
-    var table = document.createElement("table");
+    var table = el("table");
     rows.forEach(function (row) {
-      var tr = table.insertRow(), th = document.createElement("th"), td = tr.insertCell();
-      th.textContent = row[0];
-      tr.insertBefore(th, td);
-      if (row[2]) td.className = row[2];
+      var tr = table.insertRow();
+      tr.appendChild(el("th", "", row[0]));
+      var td = tr.appendChild(el("td", row[2]));
       if (typeof row[1] === "string") td.textContent = row[1];
       else td.appendChild(row[1]);
     });
@@ -153,15 +193,12 @@
 
   // links to the linking pages, to the heading a link leads to, or the ref of a backref
   function backlinks(links) {
-    var div = document.createElement("div");
+    var div = el("div");
     links.forEach(function (link, i) {
       var anchor = Array.isArray(link) ? link[0] : link, heading = Array.isArray(link) ? link[1] : "";
       var source = document.getElementById(anchor);
-      var a = document.createElement("a");
-      a.href = "#" + anchor;
-      a.textContent = (source ? titleOf(source) : anchor) + (heading ? " › " + heading : "");
-      if (i) div.appendChild(document.createTextNode(", "));
-      div.appendChild(a);
+      if (i) div.append(", ");
+      div.appendChild(linkTo(anchor, "", (source ? titleOf(source) : anchor) + (heading ? " › " + heading : "")));
     });
     return div;
   }
@@ -180,10 +217,8 @@
     }).filter(Boolean).join(" · ");
     if (!line) return null;
     var block = details("front-matter" + (info.frontProblem ? " problem" : ""));
-    var span = document.createElement("span");
     block.dataset.page = id;
-    span.textContent = line;
-    block.firstChild.appendChild(span);
+    block.firstChild.appendChild(el("span", "", line));
     return block;
   }
 
@@ -195,9 +230,8 @@
   }
 
   function details(className) {
-    var block = document.createElement("details");
-    block.className = className;
-    block.appendChild(document.createElement("summary"));
+    var block = el("details", className);
+    block.appendChild(el("summary"));
     return block;
   }
 
@@ -224,23 +258,19 @@
     return refPattern;
   }
 
-  // text into el with the refs the build resolved linked, as refs in the text are
-  function refText(el, text) {
-    var refs = data.refs || {};
-    frontRefPattern();
-    if (!refPattern || !text) { el.textContent = text; return; }
+  // text into cell with the refs the build resolved linked, as refs in the text are
+  function refText(cell, text) {
+    var pattern = frontRefPattern();
+    if (!pattern || !text) { cell.textContent = text; return; }
     var pos = 0;
-    text.replace(refPattern, function (ref, _, at) {
-      el.appendChild(document.createTextNode(text.slice(pos, at)));
-      var a = document.createElement("a"), to = refs[ref];
+    text.replace(pattern, function (ref, _, at) {
+      var to = data.refs[ref], a = el("a", to[2] ? "ref done" : "ref", ref);
       a.href = to[0];
-      a.className = to[2] ? "ref done" : "ref";
       if (to[1]) a.title = to[1];
-      a.textContent = ref;
-      el.appendChild(a);
+      cell.append(text.slice(pos, at), a);
       pos = at + ref.length;
     });
-    el.appendChild(document.createTextNode(text.slice(pos)));
+    cell.append(text.slice(pos));
   }
 
   function frontTable(items) {
@@ -250,22 +280,19 @@
     rows.forEach(function (row) {
       row.keys.forEach(function (node) { spans.set(node.id, (spans.get(node.id) || 0) + 1); });
     });
-    var table = document.createElement("table");
+    var table = el("table");
     rows.forEach(function (row) {
       var tr = table.insertRow();
       if (row.item) tr.className = "item";
       row.keys.forEach(function (node, level) {
         if (seen.has(node.id)) return;
         seen.add(node.id);
-        var th = document.createElement("th");
-        th.textContent = node.key;
+        var th = el("th", "", node.key);
         if (spans.get(node.id) > 1) th.rowSpan = spans.get(node.id);
         if (level === row.keys.length - 1 && depth - level > 1) th.colSpan = depth - level;
         tr.appendChild(th);
       });
-      var td = document.createElement("td");
-      refText(td, row.text);
-      tr.appendChild(td);
+      refText(tr.appendChild(el("td")), row.text);
     });
     return table;
   }
@@ -306,38 +333,45 @@
 
   // TOC
 
-  // page headers as a tree of {h, kids} by their level
-  function headerTree(headers) {
-    var root = { kids: [] }, stack = [];
-    Array.prototype.forEach.call(headers, function (h) {
-      if (!h.id) return;
-      var item = { h: h, level: +h.tagName[1], kids: [] };
-      while (stack.length && stack[stack.length - 1].level >= item.level) stack.pop();
-      (stack.length ? stack[stack.length - 1] : root).kids.push(item);
-      stack.push(item);
+  // page headers as a tree by their level; the root page is over all and has no entry in the TOC
+  function readNodes() {
+    var stack = [];
+    pages.forEach(function (h) {
+      var level = +h.tagName[1];
+      while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
+      var node = {
+        h: h, level: level, parent: stack[stack.length - 1] || null, kids: [], info: data.pages[h.id] || null,
+        title: titleOf(h).toLowerCase(), els: Array.prototype.slice.call(boxOf(h).children, 1), li: null, link: null,
+        state: "shown", next: "shown"
+      };
+      if (node.parent) node.parent.kids.push(node);
+      nodes.push(node);
+      nodeOf.set(h, node);
+      stack.push(node);
     });
-    return root.kids;
+    built = nodes.filter(function (n) { return !!n.info; });
   }
 
-  function tocEntry(item) {
-    var a = document.createElement("a");
-    a.className = "entry";
-    a.href = "#" + item.h.id;
-    a.textContent = a.title = titleOf(item.h);
-    tocLinks[item.h.id] = a;
-    return a;
+  // entries of the TOC
+  function tocItems() {
+    return nodes.filter(function (n) { return n.level > 1 && (!n.parent || n.parent.level === 1); });
+  }
+
+  function tocEntry(node, li) {
+    node.li = li;
+    node.link = linkTo(node.h.id, "entry", titleOf(node.h));
+    node.link.title = titleOf(node.h);
+    return node.link;
   }
 
   // a tree of items of the sidebar, the TOC or facets: an li per item with the entry entryOf gives it,
   // a branch folded with a toggle and an ul of its kids, onFlip called when one is folded or unfolded
   function buildTree(ul, items, entryOf, onFlip) {
     items.forEach(function (item) {
-      var li = document.createElement("li");
-      ul.appendChild(li);
+      var li = ul.appendChild(el("li"));
       li.appendChild(entryOf(item, li));
       if (!item.kids.length) return;
-      var sub = document.createElement("ul");
-      li.appendChild(sub);
+      var sub = li.appendChild(el("ul"));
       li.classList.add("collapsed");
       li.insertBefore(toggle(li, onFlip), li.firstChild);
       buildTree(sub, item.kids, entryOf, onFlip);
@@ -347,11 +381,9 @@
   // the button and the entry of a branch both fold and unfold it, a link entry also goes to its page,
   // a box in the entry does not fold it
   function toggle(li, onFlip) {
-    var button = document.createElement("button");
-    button.className = "toggle";
+    var button = el("button", "toggle", "▼");
     button.type = "button";
     button.setAttribute("aria-label", "Toggle section");
-    button.textContent = "▼";
     var flip = function (e) {
       if (e.target.closest(".check")) return;
       li.classList.toggle("collapsed");
@@ -383,9 +415,12 @@
     updateFold();
   }
 
-  // section of the page, its top is 16px over the page title: measuring it lays out no page far from the window
+  var TITLE_TOP = 16;  // of a page title under the top of its section
+  var READ_LINE = 80;  // px below the top of the window, a page with its title above it is the one being read
+
+  // section of the page: measuring its top lays out no page far from the window
   function boxOf(h) {
-    return h.parentNode.tagName === "SECTION" ? h.parentNode : h;
+    return h.parentNode;
   }
 
   // size of a page not drawn yet, by its words, so the scrollbar fits the whole vault before pages are drawn
@@ -393,7 +428,6 @@
     var width = content.clientWidth || 800;
     pages.forEach(function (h) {
       var box = boxOf(h), info = data.pages[h.id];
-      if (box === h) return;
       var height = info ? 230 + 1900 * scale * scale * (1 + space / 1.6) * info.words / width : 70;
       box.style.containIntrinsicSize = "auto " + Math.round(height * (info ? 1 : scale)) + "px";
     });
@@ -402,57 +436,47 @@
   // a heading or item jumped to lands below the sticky header of its page: the header is measured
   // just before the jump, measuring every page's header would lay out pages far from the window
   function clearHead(id) {
-    var el = id && document.getElementById(id);
-    var box = el && el.closest(".content > section");
-    if (!box || el.parentNode === box && el.classList.contains("page")) return;
-    var h = box.querySelector(":scope > .page");
-    if (h) box.style.setProperty("--head", h.offsetHeight + "px");
+    var target = id && document.getElementById(id), h = target && pageOf(target);
+    if (h && h !== target) boxOf(h).style.setProperty("--head", h.offsetHeight + "px");
   }
   // a page header sticks: above the window it sits at the end of its page, where a jump to it would land,
   // so it stops sticking till the jump is done; then it is at the top of the window, sticking moves it not
   function unstick(id) {
-    var el = id && document.getElementById(id);
-    if (!el || !el.classList.contains("page") || boxOf(el) === el) return;
-    el.style.position = "static";
+    var h = id && document.getElementById(id);
+    if (!h || !h.classList.contains("page")) return;
+    h.style.position = "static";
     requestAnimationFrame(function () {
-      requestAnimationFrame(function () { el.style.position = ""; });
+      requestAnimationFrame(function () { h.style.position = ""; });
     });
   }
 
   // a heading or item lands below its page header, a page where it starts
-  function jumpTo(el) {
-    clearHead(el.id);
-    unstick(el.id);
-    el.scrollIntoView();
+  function jumpTo(target) {
+    clearHead(target.id);
+    unstick(target.id);
+    target.scrollIntoView();
   }
 
-  function hashId(href) {
-    try {
-      return decodeURIComponent(href.slice(href.indexOf("#") + 1));
-    } catch (e) {
-      return "";
-    }
-  }
-
+  // where the title of a page is in the window
   function topOf(h) {
-    var box = boxOf(h);
-    return box.getBoundingClientRect().top + (box === h ? 0 : 16);
+    return boxOf(h).getBoundingClientRect().top + TITLE_TOP;
+  }
+
+  // index of the last shown page with its title at most line px below the top of the window, -1 for none
+  function pageAt(line) {
+    var lo = 0, hi = shownPages.length;
+    while (lo < hi) {
+      var mid = (lo + hi) >> 1;
+      if (topOf(shownPages[mid]) <= line) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo - 1;
   }
 
   // highlights TOC entry of the page being read, unfolds its branch
   function spy() {
-    var pages = shownPages;
-    var lo = 0, hi = pages.length - 1, current = pages[0];
-    while (lo <= hi) {
-      var mid = (lo + hi) >> 1;
-      if (topOf(pages[mid]) <= 80) {
-        current = pages[mid];
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    var a = current && tocLinks[current.id];
+    var current = nodeOf.get(shownPages[Math.max(0, pageAt(READ_LINE))]);
+    var a = current ? current.link : null;
     if (a === active) return;
     if (active) active.classList.remove("active");
     active = a;
@@ -603,25 +627,6 @@
   var folderPaths = null, folderTitles = null;
   var marking = null, saving = null;
 
-  function readNodes() {
-    var stack = [];
-    pages.forEach(function (h) {
-      var level = +h.tagName[1];
-      while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
-      var a = tocLinks[h.id];
-      var node = {
-        h: h, level: level, parent: stack[stack.length - 1] || null, info: data.pages[h.id] || null,
-        title: titleOf(h).toLowerCase(), els: [], li: a ? a.parentNode : null, link: a || null,
-        isFolder: false, state: "shown", next: "shown"
-      };
-      if (node.parent) node.parent.isFolder = true;
-      for (var n = h.nextElementSibling; n && !n.classList.contains("page"); n = n.nextElementSibling) node.els.push(n);
-      nodes.push(node);
-      nodeOf.set(h, node);
-      stack.push(node);
-    });
-  }
-
   // share of tokens of a page with the pages under it right of its sidebar entry, always on a branch
   // and on a leaf over 5%, on hover on other leaves, tokens beside it on hover; bars from the right edge as dust draws them: the share
   // of an entry over the lighter one of its branch
@@ -629,10 +634,10 @@
     nodes.forEach(function (n) {
       if (!n.link) return;
       n.size = sizeOf("tokens");
-      if (!n.isFolder) n.size.classList.add("leaf");
+      if (!n.kids.length) n.size.classList.add("leaf");
       n.link.insertBefore(n.size, n.link.firstChild);
     });
-    var all = sizeBy(nodes.filter(function (n) { return !!n.info; }));
+    var all = sizeBy(built);
     nodes.forEach(function (n) {
       if (n.link && n.tokens) n.link.title += "\n" + n.tokens.toLocaleString("en") + " tokens"
         + (n.count > 1 ? " in " + n.count + " pages" : "") + ", " + percent(100 * n.tokens / all) + " of all";
@@ -662,13 +667,8 @@
 
   // size of a tree entry: a span of the text named cls, then the share
   function sizeOf(cls) {
-    var size = document.createElement("span");
-    size.className = "size";
-    [cls, "share"].forEach(function (name) {
-      var el = document.createElement("span");
-      el.className = name;
-      size.appendChild(el);
-    });
+    var size = el("span", "size");
+    size.append(el("span", cls), el("span", "share"));
     return size;
   }
 
@@ -691,12 +691,6 @@
   function refsOf(h) {
     if (!refs) {
       refs = new Map();
-      pageOfId = new Map();
-      var cur = null;
-      content.querySelectorAll("[id]").forEach(function (el) {
-        if (el.classList.contains("page")) cur = el;
-        pageOfId.set(el.id, cur);
-      });
       addRefs(content);
     }
     return refs.get(h) || [];
@@ -705,7 +699,8 @@
   function addRefs(root) {
     if (!refs) return;
     root.querySelectorAll("a[href^='#']").forEach(function (a) {
-      var page = !a.classList.contains("item-anchor") && pageOfId.get(decodeURIComponent(a.getAttribute("href").slice(1)));
+      var target = !a.classList.contains("item-anchor") && targetOf(a);
+      var page = target && pageOf(target);
       if (!page) return;
       if (!refs.has(page)) refs.set(page, []);
       refs.get(page).push(a);
@@ -718,8 +713,8 @@
       keyNames = new Map();
       SPECIAL.forEach(function (k) { keyNames.set(k, k); });
       data.facets.forEach(function (f) { keyNames.set(f[0].toLowerCase(), f[0]); });
-      nodes.forEach(function (n) {
-        if (n.info) Object.keys(n.info.meta).forEach(function (k) { keyNames.set(k.toLowerCase(), k); });
+      built.forEach(function (n) {
+        Object.keys(n.info.meta).forEach(function (k) { keyNames.set(k.toLowerCase(), k); });
       });
     }
     return keyNames.get(name.toLowerCase()) || null;
@@ -760,7 +755,7 @@
   function valueSet(key) {
     if (!valueSets[key]) {
       var set = valueSets[key] = new Set();
-      nodes.forEach(function (n) { if (n.info) valuesOf(n, key).forEach(function (v) { set.add(v); }); });
+      built.forEach(function (n) { valuesOf(n, key).forEach(function (v) { set.add(v); }); });
     }
     return valueSets[key];
   }
@@ -788,7 +783,7 @@
       folderPaths = new Set();
       folderTitles = new Set();
       nodes.forEach(function (n) {
-        if (n.isFolder) folderTitles.add(n.title);
+        if (n.kids.length) folderTitles.add(n.title);
         if (!n.info) return;
         var parts = n.info.path.toLowerCase().split("/");
         for (var i = 1; i < parts.length; i++) folderPaths.add(parts.slice(0, i).join("/"));
@@ -801,7 +796,7 @@
       var dir = path.slice(0, Math.max(0, path.lastIndexOf("/")));
       if (dir && (exact ? (dir + "/").startsWith(f + "/") : dir.startsWith(f))) return true;
       for (var n = node; n; n = n.parent) {
-        if ((n !== node || n.isFolder) && like(n.title)) return true;
+        if ((n !== node || n.kids.length) && like(n.title)) return true;
       }
       return false;
     };
@@ -856,8 +851,7 @@
 
   // built pages matching all terms, key terms of skipped key left out
   function match(prep, skip) {
-    return nodes.filter(function (node) {
-      if (!node.info) return false;
+    return built.filter(function (node) {
       var ok = true;
       prep.groups.forEach(function (g, key) {
         if (!ok || key === skip) return;
@@ -872,7 +866,7 @@
     var q = query.value;
     var prep = prepare(parse(q));
     var filtering = prep.terms.length > 0;
-    var matched = filtering ? match(prep, null) : nodes.filter(function (n) { return !!n.info; });
+    var matched = filtering ? match(prep, null) : built;
     setStates(matched, filtering);
     sizeBy(matched);
     showHits(prep, matched);
@@ -898,10 +892,8 @@
       }
       n.state = n.next;
       n.h.hidden = n.state === "hidden";
-      if (boxOf(n.h) !== n.h) {
-        boxOf(n.h).hidden = n.state === "hidden";
-        boxOf(n.h).classList.toggle("context", n.state === "context");
-      }
+      boxOf(n.h).hidden = n.h.hidden;
+      boxOf(n.h).classList.toggle("context", n.state === "context");
       n.h.classList.toggle("context", n.state === "context");
       n.els.forEach(function (el) { el.hidden = n.state !== "shown"; });
       if (n.li) {
@@ -913,7 +905,7 @@
     content.classList.toggle("filtering", filtering);
     toc.classList.toggle("none", filtering && !matched.length);
     shownPages = pages.filter(function (h) { return nodeOf.get(h).state !== "hidden"; });
-    active = null;
+    active = undefined;
     toc.querySelectorAll("a.active").forEach(function (a) { a.classList.remove("active"); });
     updateFold();
     spy();
@@ -936,20 +928,15 @@
       var list = bySection.get(node);
       if (!list || !node.link) return;
       node.link.appendChild(countOf(list.reduce(function (a, si) { return a + counts.get(si); }, 0)));
-      var ul = document.createElement("ul");
-      ul.className = "hits";
+      var ul = el("ul", "hits");
       list.sort(function (a, b) { return a - b; }).forEach(function (si) {
         var s = sections[si];
         if (s.head === node.h || budget <= 0 || ul.children.length >= MAX_HITS) return;
         budget--;
-        var li = document.createElement("li");
-        var a = document.createElement("a");
-        a.className = "entry";
-        a.href = "#" + s.head.id;
-        a.textContent = a.title = s.title;
+        var a = linkTo(s.head.id, "entry", s.title);
+        a.title = s.title;
         a.appendChild(countOf(counts.get(si)));
-        li.appendChild(a);
-        ul.appendChild(li);
+        ul.appendChild(el("li")).appendChild(a);
       });
       if (ul.children.length) node.link.after(ul);
     });
@@ -965,17 +952,13 @@
   }
 
   function countOf(n) {
-    var el = document.createElement("span");
-    el.className = "count";
-    el.textContent = n;
-    return el;
+    return el("span", "count", n);
   }
 
   function showStats(matched, filtering) {
-    var all = nodes.filter(function (n) { return !!n.info; });
     var sum = function (list, key) { return list.reduce(function (a, n) { return a + (n.info[key] || 0); }, 0); };
-    var cols = [["pages", matched.length, all.length], ["words", sum(matched, "words"), sum(all, "words")],
-                ["tokens", sum(matched, "tokens"), sum(all, "tokens")]];
+    var cols = [["pages", matched.length, built.length], ["words", sum(matched, "words"), sum(built, "words")],
+                ["tokens", sum(matched, "tokens"), sum(built, "tokens")]];
     var n = sum(matched, "problems");
     counts.textContent = cols.map(function (c) {
       return (filtering ? short(c[1]) + "/" : "") + short(c[2]) + " " + c[0];
@@ -1007,38 +990,30 @@
 
   var OPEN_KEY = "uwiki-open-facets";
   var FOLDED_FILTERS_KEY = "uwiki-folded-filters";
-  // {key, path: lowercase value or "" for the key, value: path or * for the key, li, box, size, terms, parent}
+  // {key, path: lowercase value or "" for the key, value: path or * for the key, name, kids, parent, li, box, size, terms}
   var facetEntries = [];
 
   function buildFacets() {
-    var open = [];
-    try {
-      open = JSON.parse(localStorage.getItem(OPEN_KEY) || "[]");
-    } catch (e) {}
-    var items = data.facets.map(function (f) { return { key: f[0], path: "", name: f[0], kids: valueTree(f[1]) }; });
-    var withKey = function (items, key) {
-      items.forEach(function (item) { item.key = key; withKey(item.kids, key); });
-    };
-    items.forEach(function (item) { withKey(item.kids, item.key); });
-    var entryOf = function (item, li) {
-      var parent = facetEntries.find(function (f) { return f.li === li.parentNode.parentNode; }) || null;
-      var path = item.path.toLowerCase();
-      var e = { key: item.key, path: path, value: path || "*", li: li, parent: parent, size: sizeOf("pages") };
-      var div = document.createElement("div");
-      div.className = "entry";
-      div.appendChild(e.size);
-      e.box = document.createElement("button");
-      e.box.type = "button";
-      e.box.className = "check";
-      div.appendChild(e.box);
-      div.appendChild(document.createTextNode(item.name));
-      if (!item.path) {
-        e.terms = document.createElement("span");
-        e.terms.className = "terms";
-        div.appendChild(e.terms);
-      }
-      li.dataset.id = item.key + ":" + item.path;
+    var open = parseJson(recall(OPEN_KEY)) || [];
+    var items = data.facets.map(function (f) { return { path: "", name: f[0], kids: valueTree(f[1]) }; });
+    var link = function (e, key, parent) {
+      e.key = key;
+      e.parent = parent;
       facetEntries.push(e);
+      e.kids.forEach(function (kid) { link(kid, key, e); });
+    };
+    items.forEach(function (item) { link(item, item.name, null); });
+    var entryOf = function (e, li) {
+      li.dataset.id = e.key + ":" + e.path;
+      e.li = li;
+      e.path = e.path.toLowerCase();
+      e.value = e.path || "*";
+      e.size = sizeOf("pages");
+      e.box = el("button", "check");
+      e.box.type = "button";
+      var div = el("div", "entry");
+      div.append(e.size, e.box, e.name);
+      if (!e.path) e.terms = div.appendChild(el("span", "terms"));
       return div;
     };
     buildTree(facets, items, entryOf, saveOpen);
@@ -1046,16 +1021,10 @@
       if (open.indexOf(li.dataset.id) >= 0) li.classList.remove("collapsed");
     });
     facets.hidden = filters.hidden = !data.facets.length;
-    var folded = false;
-    try {
-      folded = localStorage.getItem(FOLDED_FILTERS_KEY) === "1";
-    } catch (e) {}
-    foldFilters(folded);
+    foldFilters(recall(FOLDED_FILTERS_KEY) === "1");
     filters.addEventListener("click", function () {
       foldFilters(!facets.classList.contains("folded"));
-      try {
-        localStorage.setItem(FOLDED_FILTERS_KEY, facets.classList.contains("folded") ? "1" : "0");
-      } catch (e) {}
+      remember(FOLDED_FILTERS_KEY, facets.classList.contains("folded") ? "1" : "0");
     });
     facets.addEventListener("click", function (ev) {
       var e = facetOf(ev.target);
@@ -1088,9 +1057,7 @@
   function saveOpen() {
     var ids = Array.prototype.map.call(facets.querySelectorAll("li:not(.collapsed) > .toggle"),
       function (button) { return button.parentNode.dataset.id; });
-    try {
-      localStorage.setItem(OPEN_KEY, JSON.stringify(ids));
-    } catch (e) {}
+    remember(OPEN_KEY, JSON.stringify(ids));
   }
 
   // values as a tree of {path, name, kids} split at slashes, in order of first value under each
@@ -1200,14 +1167,13 @@
 
   // pages with front matter and with each key, found of all when filtering
   function facetStats(matched, filtering) {
-    var all = nodes.filter(function (n) { return !!n.info; });
     var count = function (pages, key) {
       return pages.filter(function (n) {
         return key ? valuesOf(n, key).length > 0 : Object.keys(n.info.meta).length > 0;
       }).length;
     };
     var of = function (key) {
-      return (filtering ? short(count(matched, key)) + "/" : "") + short(count(all, key));
+      return (filtering ? short(count(matched, key)) + "/" : "") + short(count(built, key));
     };
     return of(null) + " frontmatters: " + data.facets.map(function (f) { return of(f[0]) + " " + f[0]; }).join(" · ");
   }
@@ -1221,7 +1187,10 @@
     var q = query.value;
     parse(q).filter(drop).reverse().forEach(function (t) { q = q.slice(0, t.at) + q.slice(t.at + t.raw.length); });
     q = q.replace(/\s+/g, " ").trim();
-    if (term) q = (q + " " + term).trim();
+    setQuery(term ? (q + " " + term).trim() : q);
+  }
+
+  function setQuery(q) {
     query.value = q;
     update();
   }
@@ -1289,14 +1258,11 @@
     var frag = document.createDocumentFragment(), at = 0;
     spans.forEach(function (span) {
       if (span[0] < at) return;
-      if (span[0] > at) frag.appendChild(document.createTextNode(text.slice(at, span[0])));
-      var mark = document.createElement("mark");
-      mark.className = "hit";
-      mark.textContent = text.slice(span[0], span[1]);
-      frag.appendChild(mark);
+      if (span[0] > at) frag.append(text.slice(at, span[0]));
+      frag.appendChild(el("mark", "hit", text.slice(span[0], span[1])));
       at = span[1];
     });
-    if (at < text.length) frag.appendChild(document.createTextNode(text.slice(at)));
+    if (at < text.length) frag.append(text.slice(at));
     return frag;
   }
 
@@ -1347,15 +1313,13 @@
     var q = query.value;
     var terms = parse(q);
     if (terms.some(function (t) { return t.kind !== "key"; })) {
-      query.value = terms.filter(function (t) { return t.kind === "key"; }).map(function (t) { return t.raw; }).join(" ");
+      setQuery(terms.filter(function (t) { return t.kind === "key"; }).map(function (t) { return t.raw; }).join(" "));
     } else if (q) {
-      query.value = "";
+      setQuery("");
     } else {
       query.blur();
       document.body.classList.remove("nav-open");
-      return;
     }
-    update();
   }
 
   // the box is in the URL, ?q=, so a link or reload shows the same pages
@@ -1387,17 +1351,10 @@
   var SAVE_DELAY = 200;
 
   function placeRead() {
-    var list = shownPages;
-    var lo = 0, hi = list.length - 1, at = { top: window.scrollY };
-    while (lo <= hi) {
-      var mid = (lo + hi) >> 1, r = boxOf(list[mid]).getBoundingClientRect();
-      if (r.top <= 0) {
-        at.page = list[mid].id;
-        at.offset = -r.top;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
+    var at = { top: window.scrollY }, h = shownPages[pageAt(TITLE_TOP)];
+    if (h) {
+      at.page = h.id;
+      at.offset = -boxOf(h).getBoundingClientRect().top;
     }
     return at;
   }
@@ -1492,8 +1449,8 @@
     var a = el.closest && el.closest("a[href^='#'], a.ref-def");
     if (!a || !a.closest("main.content, .preview, #sidebar") || a.closest(".preview-title")) return null;
     if (a.classList.contains("ref-def")) return backrefsTo(defOf(a)).length ? a : null;
-    var target = document.getElementById(decodeURIComponent(a.getAttribute("href").slice(1)));
-    if (target && !/^H[1-6]$/.test(target.tagName)) target = target.closest("h1, h2, h3, h4, h5, h6, li, tr");
+    var target = targetOf(a);
+    target = target && target.closest(HEADINGS + ", li, tr");
     return target && content.contains(target) && !a.classList.contains("item-anchor") ? a : null;
   }
 
@@ -1508,52 +1465,38 @@
 
   function openPreview(a, level) {
     closePreviews(level);
-    var el = a.classList.contains("ref-def") ? backrefsBox(a) : previewBox(a);
-    document.body.appendChild(el);
-    if (el.scrollHeight > el.clientHeight + 1) el.classList.add("long");
-    place(el, a);
-    // unfolding metadata or front matter makes it longer
-    el.addEventListener("toggle", function () {
-      el.classList.toggle("long", el.scrollHeight > el.clientHeight + 1);
-    }, true);
-    var p = { el: el, link: a, timer: null };
+    var box = a.classList.contains("ref-def") ? backrefsBox(a) : previewBox(a);
+    var fit = function () { box.classList.toggle("long", box.scrollHeight > box.clientHeight + 1); };
+    document.body.appendChild(box);
+    fit();
+    place(box, a);
+    box.addEventListener("toggle", fit, true);  // unfolding metadata or front matter makes it longer
+    var p = { el: box, link: a, timer: null };
     previews[level] = p;
-    el.addEventListener("pointerenter", function () { cancelClose(previews.indexOf(p)); });
-    el.addEventListener("pointerleave", function (e) {
+    box.addEventListener("pointerenter", function () { cancelClose(previews.indexOf(p)); });
+    box.addEventListener("pointerleave", function (e) {
       if (e.pointerType === "mouse") scheduleClose(previews.indexOf(p));
     });
   }
 
   // the section a link leads to
   function previewBox(a) {
-    var target = document.getElementById(decodeURIComponent(a.getAttribute("href").slice(1)));
+    var target = targetOf(a);
     // a ref in a heading, as where it is defined, previews its section
-    if (target.matches(".ref-def, .ref")) target = target.closest("h1, h2, h3, h4, h5, h6") || target;
-    var el = document.createElement("div");
-    el.className = "preview";
-    var title = document.createElement("a");
-    title.className = "preview-title";
+    if (target.matches(".ref-def, .ref")) target = target.closest(HEADINGS) || target;
+    var box = el("div", "preview"), title = el("a", "preview-title", previewTitle(target));
     title.href = a.getAttribute("href");
-    title.textContent = previewTitle(target);
-    var crumb = crumbOf(target.classList.contains("page") ? target : pageOf(target));
-    if (crumb) {
-      var span = document.createElement("span");
-      span.className = "preview-crumb";
-      span.textContent = crumb;
-      title.insertBefore(span, title.firstChild);
-    }
+    var crumb = crumbOf(pageOf(target));
+    if (crumb) title.prepend(el("span", "preview-crumb", crumb));
     // a page's metadata and front matter, folded, float right of its title as in its header
-    var head = document.createElement("div");
-    head.className = "content preview-head";
+    var head = box.appendChild(el("div", "content preview-head"));
     asidesOf(target).forEach(function (node) {
       var copy = node.cloneNode(true);
       copy.open = false;
       head.appendChild(copy);
     });
     head.appendChild(title);
-    el.appendChild(head);
-    var body = document.createElement("div");
-    body.className = "content preview-body";
+    var body = box.appendChild(el("div", "content preview-body"));
     sectionOf(target).forEach(function (node) {
       var copy = node.cloneNode(true);
       copy.removeAttribute("id");
@@ -1563,8 +1506,7 @@
       body.appendChild(copy);
     });
     codeBlocks(body).forEach(renderCode);
-    el.appendChild(body);
-    return el;
+    return box;
   }
 
   // anchor of the definition a ref or definition is of: an external one links its url, data-def names it
@@ -1576,20 +1518,11 @@
   // then the pages naming it in front matter
   function backrefsBox(a) {
     var id = defOf(a), found = backrefsTo(id);
-    var el = document.createElement("div");
-    el.className = "preview backrefs";
-    var title = document.createElement("div");
-    title.className = "preview-title";
-    var crumb = document.createElement("span");
-    crumb.className = "preview-crumb";
-    crumb.textContent = plural(found.length, "backref");
-    title.appendChild(crumb);
-    title.appendChild(document.createTextNode(a.textContent));
-    el.appendChild(title);
-    var list = document.createElement("ul");
+    var box = el("div", "preview backrefs"), title = box.appendChild(el("div", "preview-title"));
+    title.append(el("span", "preview-crumb", plural(found.length, "backref")), a.textContent);
+    var list = box.appendChild(el("ul"));
     found.forEach(function (at, i) {
-      var li = list.appendChild(document.createElement("li"));
-      var link = li.appendChild(document.createElement("a")), words = "";
+      var li = list.appendChild(el("li")), link = li.appendChild(el("a")), words = "";
       if (Array.isArray(at)) {
         var page = document.getElementById(at[0]);
         link.href = "#" + at[0];
@@ -1601,10 +1534,9 @@
         link.textContent = placeOf(at);
         words = around(at);
       }
-      if (words) li.appendChild(document.createElement("span")).textContent = words;
+      if (words) li.appendChild(el("span", "", words));
     });
-    el.appendChild(list);
-    return el;
+    return box;
   }
 
   // places refs to the definition at id are: the first ref in each item, row, paragraph or heading,
@@ -1642,22 +1574,18 @@
   }
 
   // page and heading el is under: Page › Heading
-  function placeOf(el) {
-    var page = pageOf(el), h = el.closest("h1, h2, h3, h4, h5, h6");
+  function placeOf(a) {
+    var page = pageOf(a), h = a.closest(HEADINGS), n = a;
     if (!h) {
-      var n = el;
-      while (n.parentElement && n.parentElement.tagName !== "SECTION" && n.parentElement !== content) n = n.parentElement;
-      for (n = n.previousElementSibling; n && !h; n = n.previousElementSibling) {
-        if (n.classList.contains("page")) break;
-        if (/^H[1-6]$/.test(n.tagName)) h = n;
-      }
+      while (n.parentElement !== boxOf(page)) n = n.parentElement;
+      while (n !== page && !n.matches(HEADINGS)) n = n.previousElementSibling;
+      h = n;
     }
-    var title = page ? titleOf(page) : "";
-    return h && !h.classList.contains("page") ? title + " › " + h.textContent : title;
+    return titleOf(page) + (h === page ? "" : " › " + h.textContent);
   }
 
   function blockOf(a) {
-    return a.closest("h1, h2, h3, h4, h5, h6, .callout-title") || a.closest("li, tr")
+    return a.closest(HEADINGS + ", .callout-title") || a.closest("li, tr")
       || a.closest("p, dd, blockquote") || a;
   }
 
@@ -1665,7 +1593,7 @@
   var AROUND = 60;
   function around(a) {
     var block = blockOf(a);
-    if (block === a || /^H[1-6]$/.test(block.tagName)) return "";
+    if (block === a || block.matches(HEADINGS)) return "";
     var copy = block.cloneNode(true);
     copy.querySelectorAll("ul, ol, .item-anchor").forEach(function (n) { n.remove(); });
     var mark = copy.querySelector("#" + CSS.escape(a.id));
@@ -1692,32 +1620,24 @@
       // a table row under its table's head
       var table = row.closest("table").cloneNode(false), head = row.closest("table").tHead;
       if (head) table.appendChild(head.cloneNode(true));
-      table.appendChild(document.createElement("tbody")).appendChild(row.cloneNode(true));
+      table.appendChild(el("tbody")).appendChild(row.cloneNode(true));
       return [table];
     }
-    var nodes = [];
+    var found = [];
     var page = target.classList.contains("page");
     var level = +target.tagName[1];
     for (var n = target.nextElementSibling; n; n = n.nextElementSibling) {
-      if (n.classList.contains("page")) break;
-      if (!page && /^H[1-6]$/.test(n.tagName) && +n.tagName[1] <= level) break;
-      if (!n.classList.contains("metadata") && !n.classList.contains("problems")) nodes.push(n);
+      if (!page && n.matches(HEADINGS) && +n.tagName[1] <= level) break;
+      found.push(n);
     }
-    return nodes;
+    return found;
   }
 
   function previewTitle(target) {
-    if (target.classList.contains("page")) return titleOf(target);
-    if (target.matches(".ref-def, .ref")) {
-      var at = pageOf(target);
-      return (at ? titleOf(at) + " › " : "") + target.textContent;
-    }
-    if (target.tagName === "A") {
-      var li = target.closest("li"), item = li.querySelector(".item-anchor"), page = pageOf(li);
-      return (page ? titleOf(page) + " › " : "") + (item ? item.dataset.item : "");
-    }
     var page = pageOf(target);
-    return (page ? titleOf(page) + " › " : "") + target.textContent;
+    if (target === page) return titleOf(page);
+    var item = target.tagName === "A" && !target.matches(".ref-def, .ref") && target.closest("li").querySelector(".item-anchor");
+    return titleOf(page) + " › " + (item ? item.dataset.item : target.textContent);
   }
 
   // folders of the page as its header shows them, so a preview tells where the link leads
@@ -1726,19 +1646,17 @@
     return crumb ? crumb.textContent : "";
   }
 
-  function pageOf(el) {
-    var page = null;
-    for (var i = 0; i < pages.length && pages[i].compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING; i++) {
-      page = pages[i];
-    }
-    return page;
+  // header of the page an element is in or is, null for one outside the pages
+  function pageOf(node) {
+    var box = node.closest(".content > section");
+    return box && box.firstElementChild;
   }
 
   // under the link, above it when there is no room below, inside the window;
   // a sidebar link's beside the sidebar, so the entries around the link stay in sight
-  function place(el, a) {
+  function place(box, a) {
     var r = a.getClientRects()[0] || a.getBoundingClientRect();
-    var h = el.offsetHeight, w = el.offsetWidth;
+    var h = box.offsetHeight, w = box.offsetWidth;
     var width = document.documentElement.clientWidth;
     var side = a.closest("#sidebar") ? sidebar.getBoundingClientRect().right + 8 : -1;
     var top, left;
@@ -1750,8 +1668,8 @@
       if (top + h > window.innerHeight && r.top - h - 6 > 0) top = r.top - h - 6;
       left = Math.max(8, Math.min(r.left, width - w - 8));
     }
-    el.style.top = top + window.scrollY + "px";
-    el.style.left = left + window.scrollX + "px";
+    box.style.top = top + window.scrollY + "px";
+    box.style.left = left + window.scrollX + "px";
   }
 
   function scheduleClose(level) {
@@ -1845,7 +1763,7 @@
 
   function loadScript(src) {
     return new Promise(function (resolve, reject) {
-      var s = document.createElement("script");
+      var s = el("script");
       s.src = src;
       s.onload = resolve;
       s.onerror = reject;
@@ -1857,8 +1775,7 @@
     loadMermaid().then(function (m) {
       return m.render("mermaid-" + ++diagrams, pre.textContent);
     }).then(function (out) {
-      var div = document.createElement("div");
-      div.className = "mermaid";
+      var div = el("div", "mermaid");
       div.innerHTML = out.svg;
       pre.replaceWith(div);
     }, function () {});
@@ -1909,10 +1826,7 @@
       var max = Math.max(200, window.innerWidth * 0.7);
       root.style.setProperty("--sidebar-width", Math.round(Math.min(Math.max(px, 160), max)) + "px");
     };
-    try {
-      var saved = +localStorage.getItem(WIDTH_KEY);
-      if (saved) setWidth(saved);
-    } catch (e) {}
+    if (+recall(WIDTH_KEY)) setWidth(+recall(WIDTH_KEY));
     var dragging = false;
     handle.addEventListener("pointerdown", function (e) {
       if (e.button !== 0) return;
@@ -1928,15 +1842,11 @@
       if (!dragging) return;
       dragging = false;
       document.body.classList.remove("resizing");
-      try {
-        localStorage.setItem(WIDTH_KEY, parseInt(root.style.getPropertyValue("--sidebar-width"), 10));
-      } catch (err) {}
+      remember(WIDTH_KEY, parseInt(root.style.getPropertyValue("--sidebar-width"), 10));
     });
     handle.addEventListener("dblclick", function () {
       root.style.removeProperty("--sidebar-width");
-      try {
-        localStorage.removeItem(WIDTH_KEY);
-      } catch (e) {}
+      remember(WIDTH_KEY, null);
     });
   }
 
@@ -1949,23 +1859,12 @@
   var scale = 1, space = 0;
 
   function bindZoom() {
-    try {
-      var saved = +localStorage.getItem(SCALE_KEY);
-      if (saved) setScale(saved);
-      setSpace(+localStorage.getItem(SPACE_KEY) || 0);
-    } catch (e) {}
+    setScale(+recall(SCALE_KEY) || 1);
+    setSpace(+recall(SPACE_KEY) || 0);
     document.getElementById("smaller").addEventListener("click", function () { zoom(-1, 0); });
     document.getElementById("larger").addEventListener("click", function () { zoom(1, 0); });
     document.getElementById("_tighter").addEventListener("click", function () { zoom(0, -1); });
     document.getElementById("_looser").addEventListener("click", function () { zoom(0, 1); });
-    var KEYS = { "+": [1, 0], "=": [1, 0], "-": [-1, 0], "<": [0, -1], ",": [0, -1], ">": [0, 1], ".": [0, 1], "0": [0, 0] };
-    document.addEventListener("keydown", function (e) {
-      if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
-      var step = KEYS[latinKey(e)];
-      if (!step) return;
-      e.preventDefault();
-      zoom(step[0], step[1]);
-    });
   }
 
   // a step is a tenth of the default size or of a line; no step at all restores both
@@ -1981,12 +1880,8 @@
     setSpace(gap);
     sizePages();
     if (anchor) window.scrollBy(0, anchor.getBoundingClientRect().top - top);
-    try {
-      if (scale === 1) localStorage.removeItem(SCALE_KEY);
-      else localStorage.setItem(SCALE_KEY, scale);
-      if (space === 0) localStorage.removeItem(SPACE_KEY);
-      else localStorage.setItem(SPACE_KEY, space);
-    } catch (e) {}
+    remember(SCALE_KEY, scale === 1 ? null : scale);
+    remember(SPACE_KEY, space === 0 ? null : space);
   }
 
   // element of page text near the top of the window, under the sticky header of its page
@@ -2000,47 +1895,46 @@
 
   function setScale(s) {
     scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
-    var root = document.documentElement;
-    if (scale === 1) root.style.removeProperty("--text-scale");
-    else root.style.setProperty("--text-scale", scale);
-    document.getElementById("smaller").disabled = scale <= MIN_SCALE;
-    document.getElementById("larger").disabled = scale >= MAX_SCALE;
+    setStep("--text-scale", scale, 1, "smaller", scale <= MIN_SCALE, "larger", scale >= MAX_SCALE);
   }
 
   function setSpace(s) {
     space = Math.min(MAX_SPACE, Math.max(MIN_SPACE, s));
-    var root = document.documentElement;
-    if (space === 0) root.style.removeProperty("--line-space");
-    else root.style.setProperty("--line-space", space);
-    document.getElementById("_tighter").disabled = space <= MIN_SPACE;
-    document.getElementById("_looser").disabled = space >= MAX_SPACE;
+    setStep("--line-space", space, 0, "_tighter", space <= MIN_SPACE, "_looser", space >= MAX_SPACE);
+  }
+
+  // the style property unless at its default, its buttons disabled at the ends
+  function setStep(property, value, normal, less, atMin, more, atMax) {
+    var style = document.documentElement.style;
+    if (value === normal) style.removeProperty(property);
+    else style.setProperty(property, value);
+    document.getElementById(less).disabled = atMin;
+    document.getElementById(more).disabled = atMax;
   }
 
   // help: ? or the button by the title opens it, Esc, a click outside or another ? closes it;
   // a [data-open] button in a box opens that box over it, Esc goes back;
   // the build time shows in local time with how long ago it was
 
+  var helpBox = document.getElementById("_help_box");
+
   function bindHelp() {
-    var help = document.getElementById("_help_box");
     var button = document.getElementById("_help");
-    if (!help.showModal) {
+    if (!helpBox.showModal) {
       button.hidden = true;
       return;
     }
-    button.addEventListener("click", function () { openBox(help); });
+    KEYS["?"] = function () {
+      if (helpBox.open) closeBoxes();
+      else openBox(helpBox);
+    };
+    button.addEventListener("click", function () { openBox(helpBox); });
     document.querySelectorAll("dialog.box").forEach(function (box) {
       box.addEventListener("click", function (e) {
         var opener = e.target.closest("[data-open]");
         if (opener) openBox(document.getElementById(opener.dataset.open));
         else if (e.target === box || e.target.closest(".close")) box.close();
       });
-    });
-    document.addEventListener("keydown", function (e) {
-      if (latinKey(e) != "?" || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
-      e.preventDefault();
-      if (help.open) closeBoxes();
-      else openBox(help);
     });
   }
 
@@ -2091,11 +1985,8 @@
     gotoList.addEventListener("click", function (e) {
       var a = e.target.closest("a");
       if (!a) return;
-      var node = nodeOf.get(document.getElementById(hashId(a.getAttribute("href"))));
-      if (node && node.state === "hidden") {
-        query.value = "";
-        update();
-      }
+      var node = nodeOf.get(targetOf(a));
+      if (node && node.state === "hidden") setQuery("");
       gotoBox.close();
       document.body.classList.remove("nav-open");
     }, true);
@@ -2127,32 +2018,15 @@
     found.sort(function (a, b) { return b.score - a.score || a.i - b.i; });
     gotoList.textContent = "";
     found.slice(0, GOTO_MAX).forEach(function (f) {
-      var li = document.createElement("li");
+      var h = f.item.node.h, li = gotoList.appendChild(el("li")), crumb = crumbOf(h);
       li.setAttribute("role", "option");
-      var a = document.createElement("a");
-      a.href = "#" + f.item.node.h.id;
+      var a = li.appendChild(linkTo(h.id));
       a.tabIndex = -1;
-      var title = document.createElement("span");
-      title.className = "title";
-      markLetters(title, f.item.title, f.at);
-      a.appendChild(title);
-      var where = crumbOf(f.item.node.h);
-      if (where) {
-        var crumb = document.createElement("span");
-        crumb.className = "crumb";
-        crumb.textContent = where;
-        a.appendChild(crumb);
-      }
+      markLetters(a.appendChild(el("span", "title")), f.item.title, f.at);
+      if (crumb) a.appendChild(el("span", "crumb", crumb));
       if (f.item.node.state === "hidden") a.classList.add("off");
-      li.appendChild(a);
-      gotoList.appendChild(li);
     });
-    if (!found.length) {
-      var none = document.createElement("li");
-      none.className = "none";
-      none.textContent = "no page has these letters in order";
-      gotoList.appendChild(none);
-    }
+    if (!found.length) gotoList.appendChild(el("li", "none", "no page has these letters in order"));
     selectGoto(0);
   }
 
@@ -2223,27 +2097,14 @@
     return { score: score - (res[res.length - 1] - res[0] + 1 - term.length) / 2, at: res };
   }
 
-  function markLetters(el, text, at) {
-    var set = new Set(at), run = "", inMark = false;
-    var flush = function () {
-      if (!run) return;
-      if (inMark) {
-        var b = document.createElement("b");
-        b.textContent = run;
-        el.appendChild(b);
-      } else {
-        el.appendChild(document.createTextNode(run));
-      }
-      run = "";
-    };
-    for (var i = 0; i < text.length; i++) {
-      if (set.has(i) !== inMark) {
-        flush();
-        inMark = !inMark;
-      }
-      run += text[i];
+  // text into title, runs of its letters at the places in <b>
+  function markLetters(title, text, at) {
+    var set = new Set(at), from = 0;
+    for (var i = 1; i <= text.length; i++) {
+      if (i < text.length && set.has(i) === set.has(from)) continue;
+      title.append(set.has(from) ? el("b", "", text.slice(from, i)) : text.slice(from, i));
+      from = i;
     }
-    flush();
   }
 
   // the key as a US layout has it where the layout types no Latin there, as a Cyrillic one does: shortcuts
@@ -2259,35 +2120,60 @@
     return pair ? pair[e.shiftKey ? 1 : 0] : key;
   }
 
-  // reading keys: j and k go to the next and previous page, t to the top, [ and ] fold and unfold the tree,
-  // u up to the page the logo links to, when built with --up
-  function bindReading() {
+  // keys, not while typing nor with Ctrl, Alt or Meta: what one does, false when it does nothing
+  var KEYS = {
+    "+": function () { zoom(1, 0); },
+    "-": function () { zoom(-1, 0); },
+    "<": function () { zoom(0, -1); },
+    ">": function () { zoom(0, 1); },
+    "0": function () { zoom(0, 0); }
+  };
+  KEYS["="] = KEYS["+"];
+  KEYS[","] = KEYS["<"];
+  KEYS["."] = KEYS[">"];
+
+  // not under a box: j and k go to the next and previous page, t to the top, [ and ] fold and unfold the tree,
+  // u up to the page the logo links to, when built with --up, x clears the search
+  var PAGE_KEYS = {
+    j: function () { pageStep(1); },
+    k: function () { pageStep(-1); },
+    t: function () { window.scrollTo(0, 0); },
+    "[": function () { foldAll(true); },
+    "]": function () { foldAll(false); },
+    u: function () {
+      var up = document.getElementById("up");
+      if (!up) return false;
+      location.href = up.href;
+    },
+    x: function () {
+      if (!query.value) return false;
+      setQuery("");
+    }
+  };
+
+  function bindKeys() {
     document.addEventListener("keydown", function (e) {
-      if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)
-          || document.querySelector("dialog.box[open]")) return;
-      var key = latinKey(e);
-      if (key == "j" || key == "k") pageStep(key == "j" ? 1 : -1);
-      else if (key == "t") window.scrollTo(0, 0);
-      else if (key == "u" && document.getElementById("up")) location.href = document.getElementById("up").href;
-      else if (key == "[" || key == "]") foldAll(key == "[");
-      else return;
-      e.preventDefault();
+      var key = latinKey(e), act = null;
+      var typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+      if (key == "k" && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) act = openGoto;
+      else if (key == "/" && !typing) act = openSearch;
+      else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        act = KEYS[key] || !document.querySelector("dialog.box[open]") && PAGE_KEYS[key];
+      }
+      if (act && act() !== false) e.preventDefault();
     });
+  }
+
+  function openSearch() {
+    closeBoxes();
+    document.body.classList.add("nav-open");
+    query.focus();
+    query.select();
   }
 
   // from the page being read, as spy finds it; back from inside a page goes to its start first
   function pageStep(dir) {
-    var list = shownPages;
-    var lo = 0, hi = list.length - 1, cur = -1;
-    while (lo <= hi) {
-      var mid = (lo + hi) >> 1;
-      if (topOf(list[mid]) <= 80) {
-        cur = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
+    var list = shownPages, cur = pageAt(READ_LINE);
     var i = dir > 0 ? cur + 1 : cur >= 0 && topOf(list[cur]) < -8 ? cur : cur - 1;
     if (i < 0) window.scrollTo(0, 0);
     else if (i < list.length) jumpTo(list[i]);
@@ -2341,8 +2227,7 @@
 
     query.addEventListener("input", update);
     document.getElementById("clear").addEventListener("click", function () {
-      query.value = "";
-      update();
+      setQuery("");
       query.focus();
     });
     query.addEventListener("keydown", function (e) {
@@ -2353,26 +2238,6 @@
       } else if (e.key == "Escape") {
         e.preventDefault();
         escape();
-      }
-    });
-
-    document.addEventListener("keydown", function (e) {
-      var typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
-      var key = latinKey(e);
-      if (key == "k" && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
-        e.preventDefault();
-        openGoto();
-      } else if (key == "/" && !typing) {
-        e.preventDefault();
-        closeBoxes();
-        document.body.classList.add("nav-open");
-        query.focus();
-        query.select();
-      } else if (key == "x" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && query.value
-                 && !document.querySelector("dialog.box[open]")) {
-        e.preventDefault();
-        query.value = "";
-        update();
       }
     });
 
@@ -2392,13 +2257,13 @@
   bindResize();
   bindZoom();
   bindHelp();
-  bindReading();
+  bindKeys();
   bindGoto();
   sizePages();
   floatAsides();
   markBoxDrawing();
-  buildTree(toc, headerTree(document.querySelectorAll("h2.page, h3.page, h4.page, h5.page, h6.page")), tocEntry, updateFold);
   readNodes();
+  buildTree(toc, tocItems(), tocEntry, updateFold);
   showSizes();
   buildFacets();
   bindEvents();

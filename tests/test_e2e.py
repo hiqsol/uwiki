@@ -176,10 +176,8 @@ class RenderTest(unittest.TestCase):
         self.assertIn('<h3 id="my-page--second-section">Second Section</h3>', page)
         self.assertIn('<h4 id="my-page--deeper">Deeper</h4>', page)
 
-    def test_only_page_headers_go_to_toc(self):
-        js = read(os.path.join(SRC, "uwiki", "assets", "uwiki.js"))
-        self.assertIn("h2.page", js)
-        self.assertNotIn("console.log", js)
+    def test_page_script_logs_nothing(self):  # what goes to the TOC is tested in a browser, tests/browser.py
+        self.assertNotIn("console.log", read(os.path.join(SRC, "uwiki", "assets", "uwiki.js")))
 
     def test_code_is_highlighted_and_diagrams_drawn_near_window_by_pinned_cdn_libraries(self):
         with tempfile.TemporaryDirectory() as out:
