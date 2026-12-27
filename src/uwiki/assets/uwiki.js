@@ -508,7 +508,6 @@
         headWords: new Set(words(titleOf(h) + " " + (h.dataset.aliases || ""))),
         counts: new Map()
       };
-      s.lower = s.text.toLowerCase();
       var index = sections.push(s) - 1;
       s.headWords.forEach(add);
       words(s.text).forEach(add);

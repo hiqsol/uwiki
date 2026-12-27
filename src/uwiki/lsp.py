@@ -174,9 +174,6 @@ class Server:
 
     # vault
 
-    def options(self):
-        return Config.load(self.root).options("check", ())
-
     def scan(self):
         config = Config.load(self.root)
         options = config.options("check", ())
@@ -611,9 +608,6 @@ class Server:
         return {"name": name or " ", "kind": kind, "range": r, "selectionRange": r, "children": []}
 
     # diagnostics
-
-    def check_options(self):
-        return CheckOptions.from_values(self.options())
 
     def diagnose(self):
         """Publishes check problems of every page, clears them where none are left."""

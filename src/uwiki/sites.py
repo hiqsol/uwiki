@@ -52,7 +52,6 @@ class Site:
 
     def __init__(self, file, vaults, out, title, make_build):
         self.file = file
-        self.root = os.path.dirname(file)
         self.vaults = vaults
         self.out = out
         self.title = title

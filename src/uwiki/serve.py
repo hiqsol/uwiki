@@ -67,7 +67,6 @@ class Server:
         self.build = build
         self.page = build.outputs["html"]
         self.outdir = os.path.dirname(os.path.abspath(self.page))
-        self.root = None
         self.open = open
         self.out = out or sys.stdout
         self.watcher = Watcher(build, quiet=quiet, out=self.out, options=options)
@@ -84,7 +83,7 @@ class Server:
 
     def run(self):
         signal.signal(signal.SIGTERM, interrupt)
-        self.root = self.build.scan().root
+        self.build.scan()  # wrong paths fail here, before serving
         thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         thread.start()
         print(f"serving {self.url}", file=self.out, flush=True)

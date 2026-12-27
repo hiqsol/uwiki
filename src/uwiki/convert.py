@@ -10,7 +10,7 @@ from urllib.parse import quote, unquote
 
 from . import files, render
 from .refs import Refs
-from .vault import FRONT_MATTER, TITLE, cebabize, read_aliases, read_text, titleize
+from .vault import TITLE, cebabize, read_aliases, read_text, titleize
 
 
 class Converter:
@@ -39,7 +39,6 @@ class Converter:
         r"^[ \t]*(?:>[ \t]?)*(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?(?:#{1,6}[ \t]+)?"
         r"(?:\|[ \t]*)?"
     )
-    FRONT_MATTER = FRONT_MATTER
 
     def __init__(self, page, scanner, outdir=".", stack=(), source=None, scope=None):
         self.page = page

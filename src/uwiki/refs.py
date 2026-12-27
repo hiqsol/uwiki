@@ -48,7 +48,6 @@ class Refs:
         r"^[ \t]*(?:>[ \t]?)*(?:#{1,6}[ \t]+(?:\*\*)?|(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[(?P<x>[ xX])\][ \t]+)?"
         r"|\|[ \t]*)\*\*)"
     )
-    EMPTY = None
 
     def __init__(self, table=None, path=None):
         table = table or {}

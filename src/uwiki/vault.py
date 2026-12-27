@@ -86,13 +86,6 @@ def read_description(path):
     return front_matter_value(read_front(path), "description")
 
 
-def read_file(path):
-    try:
-        return read_parts(path)[0]
-    except (OSError, TypeError, UnicodeDecodeError):
-        return ""
-
-
 def front_matter_value(front, key):
     """Top level scalar of front matter: plain, quoted, folded or literal, lines joined; None if missing."""
     lines = front.splitlines()
