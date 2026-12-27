@@ -56,6 +56,22 @@ class CheckOptions:
         return cls(**res)
 
 
+@dataclass
+class Issue:
+    """What check reports, printed as `path:line: message`."""
+
+    file: str  # real path of the page file
+    shown: str  # path to show
+    line: int  # 0 for a file, not a line of it
+    message: str
+    warning: bool = False
+    whole: bool = False  # of the page as a whole, not of its first line
+
+    def __str__(self):
+        line = f":{self.line}" if self.line else ""
+        return f"{self.shown}{line}: {'warning: ' if self.warning else ''}{self.message}"
+
+
 class CheckConverter(Converter):
     """Converts page like renderer does, reports what would render broken."""
 
@@ -235,15 +251,21 @@ class Checker:
     def __init__(self, paths, include=(), exclude=(), options=None, today=None):
         self.vaults = Vaults(paths, Filter(include, exclude))
         self.options = options or CheckOptions()
-        self.problems = []
-        self.warnings = []
-        self.issues = {}  # real path of page file: [(line, message, warning)]
+        self.issues = []
         self.links = {}  # scanner: links of its pages
         self.checked = {}  # checked page: (scanner, path to show)
         self.configs = {}  # scanner: its vault config
         self.today = today or datetime.now(UTC).date()
         self.edges = {}  # (page, key): pages its page valued key names
         self.used = {}  # scanner: attachments the checked pages reference
+
+    @property
+    def problems(self):
+        return [str(issue) for issue in self.issues if not issue.warning]
+
+    @property
+    def warnings(self):
+        return [str(issue) for issue in self.issues if issue.warning]
 
     def check(self):
         for scanner, page, shown in self.vaults.files():
@@ -401,14 +423,10 @@ class Checker:
                 if not any(os.path.exists(os.path.join(folder, base, path)) for base in bases):
                     report(n, f"missing path: {path} in {', '.join(bases)}")
 
-    def add(self, page, shown, line, message, warning=False):
-        """Reports problem or warning of page as `path:line: message`, keeps it by page file too."""
-        if warning:
-            self.warnings.append(f"{shown}:{line}: warning: {message}")
-        else:
-            self.problems.append(f"{shown}:{line}: {message}")
-        file = page.file or page.source.fullpath
-        self.issues.setdefault(os.path.realpath(file), []).append((line, message, warning))
+    def add(self, page, shown, line, message, warning=False, whole=False):
+        """Reports problem or warning of page."""
+        file = os.path.realpath(page.file or page.source.fullpath)
+        self.issues.append(Issue(file, shown, line, message, warning, whole))
 
     def check_mentions(self):
         """Warns about plain text mentions of another page title or alias: the first one of a page the page does not
@@ -453,7 +471,9 @@ class Checker:
     def check_unused_files(self):
         """Attachments of the vault no checked page references, by name or path, as `path: unused file`."""
         files = Uses(self.vaults, self.links).collect().files()
-        self.problems += [f"{shown}: unused file" for shown, pages, _ in files if not pages]
+        self.issues += [
+            Issue(os.path.realpath(shown), shown, 0, "unused file") for shown, pages, _ in files if not pages
+        ]
 
     def check_unlisted(self):
         """Warns about pages and folders their folder page does not link, as contents should."""
@@ -462,7 +482,7 @@ class Checker:
             if folder is None or folder.page is None or page is scanner.root:
                 continue
             if page not in self.targets(scanner, folder):
-                self.add(page, shown, 1, f"not listed in {folder.page.name}.md", True)
+                self.add(page, shown, 1, f"not listed in {folder.page.name}.md", True, whole=True)
 
     def vault_links(self, scanner):
         if scanner not in self.links:
@@ -481,7 +501,7 @@ class Checker:
                 vaults[scanner] = self.vault_links(scanner).orphans()
             reason = vaults[scanner].get(page)
             if reason:
-                self.add(page, shown, 1, f"orphan page: {reason}")
+                self.add(page, shown, 1, f"orphan page: {reason}", whole=True)
 
     def check_layers(self):
         """Pages of a layer link only to pages of their layer or earlier ones, a folder page but the root one comes
@@ -553,7 +573,7 @@ class Checker:
         refs = Refs.of(scanner)
         ref = lambda value: refs.is_ref(value) and bool(refs.resolve(value.strip()) or refs.url(value.strip()))
         for key, message in schema.problems(front_matter_tree(front) if front else {}, path, resolve, ref):
-            report(self.key_line(front, key), message)
+            report(self.key_line(front, key), message, whole=key is None)
 
     @classmethod
     def names_page(cls, scanner, source, value):
@@ -625,7 +645,7 @@ class Checker:
                 report(self.key_line(front, key), f"unresolved ref: {ref}")
 
     def check_file(self, scanner, page, shown):
-        report = lambda line, msg: self.add(page, shown, line, msg)
+        report = lambda line, msg, whole=False: self.add(page, shown, line, msg, whole=whole)
         source = page.source
         try:
             text, front, _, _ = read_parts(source.fullpath)

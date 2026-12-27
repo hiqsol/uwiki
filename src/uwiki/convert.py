@@ -54,7 +54,7 @@ class Converter:
         self._title = ""
         self.shift = 0
         self.item_lines = {}  # line number: (number path, sections whose first list it is in)
-        self.problems = {}  # line number: [(message, warning)] check reports, marked in HTML at their line
+        self.problems = {}  # line number: issues check reports, marked in HTML at their line
         self.media_marks = []  # (HTML, as written) of media the marks in text being converted stand for
 
     def read(self):
@@ -277,8 +277,10 @@ class Converter:
         return text[:at] + markers + text[at:]
 
     def problem_marker(self, line):
-        warning = all(w for _, w in self.problems[line])
-        title = html.escape("\n".join(f"{line}: {m}" for m, _ in self.problems[line])).replace("\n", "&#10;")
+        warning = all(issue.warning for issue in self.problems[line])
+        title = html.escape("\n".join(f"{line}: {issue.message}" for issue in self.problems[line])).replace(
+            "\n", "&#10;"
+        )
         kind = "warning" if warning else "problem"
         return f'<span class="problem-at {kind}" id="problem-{self.page.anchor}-{line}" title="{title}"></span>'
 

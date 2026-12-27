@@ -23,7 +23,6 @@ from .vault import FRONT_MATTER, Filter, Scanner, Vaults, cebabize, read_aliases
 
 HOVER_LINES = 12
 SYMBOL_WIDTH = 60
-PROBLEM = re.compile(r"(.*?):(\d+): (warning: )?(.*)")
 OPEN_WIKILINK = re.compile(r"!?\[\[([^\[\]|]*)$")
 WORD_END = re.compile(r"\w*")
 
@@ -620,22 +619,19 @@ class Server:
             CheckOptions.from_values(options),
         )
         found = {}
-        for problem in checker.check() + checker.warnings:
-            m = PROBLEM.fullmatch(problem)
-            if not m:
-                continue
-            found.setdefault(os.path.normpath(os.path.join(self.root, m[1])), []).append(
-                (int(m[2]) - 1, bool(m[3]), m[4])
-            )
+        checker.check()
+        for issue in sorted(checker.issues, key=lambda issue: issue.warning):
+            if issue.line:
+                found.setdefault(os.path.normpath(os.path.join(self.root, issue.shown)), []).append(issue)
         for file in self.published - set(found):
             self.notify("textDocument/publishDiagnostics", {"uri": path_uri(file), "diagnostics": []})
-        for file, problems in found.items():
+        for file, issues in found.items():
             lines = self.lines(file)
             self.notify(
                 "textDocument/publishDiagnostics",
                 {
                     "uri": path_uri(file),
-                    "diagnostics": [self.diagnostic(lines, n, warning, message) for n, warning, message in problems],
+                    "diagnostics": [self.diagnostic(lines, i.line - 1, i.warning, i.message) for i in issues],
                 },
             )
         self.published = set(found)

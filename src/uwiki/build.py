@@ -103,7 +103,7 @@ class Builder:
         self.options = options or BuildOptions()
         self.build_id = build_id
         self.problems = {}
-        self.issues = issues or {}  # real path of page file: [(line, message, warning)] check reports
+        self.issues = issues or {}  # real path of page file: issues check reports
         self.links = Links(self.scanner)
         self.order = Order(self.scanner, self.links)
         self._backlinks = None
@@ -175,7 +175,7 @@ class Builder:
         return res
 
     def issues_of(self, node):
-        """What check reports for built page, split: (lines of its text: [(message, warning)], the rest)
+        """What check reports for built page, split: (lines of its text: issues, the rest)
         the rest is of front matter and of the page as a whole."""
         issues = self.issues.get(os.path.realpath(node.file), []) if node.file else []
         if not issues:
@@ -185,29 +185,27 @@ class Builder:
         except ValueError:
             return {}, []  # not UTF-8: the build reports it
         text, rest = {}, []
-        for line, message, warning in issues:
-            if front and line < start or not front and line == 1 and message.startswith(self.PAGE_ISSUES):
-                rest.append((line, message, warning))
+        for issue in issues:
+            if issue.whole or front and issue.line < start:
+                rest.append(issue)
             else:
-                text.setdefault(line, []).append((message, warning))
+                text.setdefault(issue.line, []).append(issue)
         return text, rest
-
-    PAGE_ISSUES = ("orphan page", "missing front matter key", "not listed in")
 
     def html_problems(self, node, text, rest):
         """What check reports for the page as folded line of messages unfolding into links to where they are."""
-        issues = sorted([(line, m, w) for line, items in text.items() for m, w in items] + rest)
+        issues = sorted(sum(text.values(), rest), key=lambda i: (i.line, i.message, i.warning))
         if not issues:
             return ""
         links = []
-        for line, message, warning in issues:
-            href = f"problem-{node.anchor}-{line}" if line in text else node.anchor
-            kind = "warning" if warning else "problem"
-            links.append(f'<a class="{kind}" href="#{href}">{line}: {html.escape(message)}</a>')
-        label = "Problems" if any(not w for _, _, w in issues) else "Warnings"
+        for issue in issues:
+            href = f"problem-{node.anchor}-{issue.line}" if issue.line in text else node.anchor
+            kind = "warning" if issue.warning else "problem"
+            links.append(f'<a class="{kind}" href="#{href}">{issue.line}: {html.escape(issue.message)}</a>')
+        label = "Problems" if any(not i.warning for i in issues) else "Warnings"
         return (
             f'<details class="problems"><summary><b>{label} ({len(issues)}):</b>'
-            f"<span>{html.escape(', '.join(m for _, m, _ in issues))}</span></summary>"
+            f"<span>{html.escape(', '.join(i.message for i in issues))}</span></summary>"
             f"<div>{''.join(links)}</div></details>"
         )
 
@@ -236,7 +234,7 @@ class Builder:
             if nested:
                 page["nested"] = nested
             _, rest = self.issues_of(node)
-            if any(line > 1 for line, _, _ in rest):
+            if any(issue.line > 1 for issue in rest):
                 page["frontProblem"] = True
             page.update(
                 {
@@ -455,7 +453,10 @@ class Build:
             checker.check()
         except (OSError, ValueError):
             return {}  # the build reports it
-        return checker.issues
+        issues = {}
+        for issue in checker.issues:
+            issues.setdefault(issue.file, []).append(issue)
+        return issues
 
     def settings(self, selection):
         """Options the build runs with, config defaults and command line merged, paths from the vault root."""
