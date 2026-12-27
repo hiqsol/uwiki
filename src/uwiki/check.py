@@ -9,9 +9,9 @@ from urllib.parse import unquote
 
 from . import files, outline
 from .attachments import parse_size, show_size
+from .convert import Converter
 from .frontmatter import parse
 from .mention import Mentions
-from .order import LinkCollector
 from .uses import Uses
 from .vault import Filter, Scanner, Vaults, read_aliases, read_parts
 
@@ -72,132 +72,108 @@ class Issue:
         return f"{self.shown}{line}: {'warning: ' if self.warning else ''}{self.message}"
 
 
-class CheckConverter(LinkCollector):
-    """Converts page like renderer does, reports what would render broken."""
+class LinkCheck:
+    """What the links of a page miss, read from the links as the converter finds them."""
 
     FILE_EXT = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,5}")
 
     def __init__(self, page, scanner, report, warn, options, used):
-        super().__init__(page, scanner)
+        self.converter = Converter(page, scanner)
+        self.source = self.converter.source
+        self.scanner = scanner
         self.report = report
         self.warn = warn
         self.options = options
         self.used = used  # attachments pages checked so far reference
-        self.numbering = {}  # line number: item of a numbered list out of its count
 
-    def process(self, text, start=1):
-        self.numbering = {start + item.line: item for item in outline.items(text) if item.number != item.expected}
-        return super().process(text, start)
+    def check(self, links):
+        for link in links:
+            getattr(self, "check_" + link.kind)(link)
+            if link.file:
+                self.check_attachment(link)
 
-    def process_line(self, line):
-        """Numbered lists count on by one from any first number, as Markdown renders them (`<ol start>`)."""
-        for n in range(self.line, self.line + len(line.splitlines())):
-            item = self.numbering.get(n)
-            if item and item.dot:
-                self.report(n, f"list number {item.number}, expected {item.expected}")
-        return super().process_line(line)
-
-    def markdown_image(self, match):
-        if not match[1]:
-            self.check_file(match[3], self.line_of(match), "image")
-        return super().markdown_image(match)
-
-    def html_src(self, match, tag):
-        self.check_file(match[4], self.line_of(match), "file")
-        return super().html_src(match, tag)
-
-    def check_file(self, href, line, kind):
+    def check_image(self, link, kind="image"):
         """A local image or raw HTML source names a file in the vault."""
-        if not href or not self.is_local(href) or href.startswith("#"):
+        href = link.text
+        if not href or not Converter.is_local(href) or href.startswith("#"):
             return
-        if Scanner.vault_path(self.href_path(href), self.source.path) is None:
-            return self.report(line, f"{kind} leaves vault: {href}")
-        if self.file_ref(href) is None:
-            self.report(line, f"missing {kind}: {href}")
+        if Scanner.vault_path(Converter.href_path(href), self.source.path) is None:
+            self.report(link.line, f"{kind} leaves vault: {href}")
+        elif link.file is None:
+            self.report(link.line, f"missing {kind}: {href}")
 
-    def file_src(self, path, image=False):
-        """Notes the attachment as used, reports a Git LFS pointer in its place and a file over the size."""
-        path = os.path.abspath(path)
-        if path not in self.used:  # once a check
-            self.used.add(path)
-            self.check_attachment(path)
-        return super().file_src(path, image)
+    def check_file(self, link):
+        self.check_image(link, "file")
 
-    def check_attachment(self, path):
+    def check_embed(self, link):
+        """An attachment found by its name."""
+
+    def check_attachment(self, link):
+        """Notes the attachment as used, reports a Git LFS pointer in its place and a file over the size, once."""
+        path = os.path.abspath(link.file)
+        if path in self.used:
+            return
+        self.used.add(path)
         rel = self.scanner.rel(path)
         if files.is_lfs_pointer(path):
-            self.report(self.line, f"Git LFS pointer, not the file: {rel}")
+            self.report(link.start, f"Git LFS pointer, not the file: {rel}")
         limit = self.options.max_file_size
         if limit and (size := os.path.getsize(path)) > limit:
-            self.warn(self.line, f"file over {show_size(limit)}: {rel}, {show_size(size)}")
+            self.warn(link.start, f"file over {show_size(limit)}: {rel}, {show_size(size)}")
 
     def unresolved(self, path):
         """What a link leading nowhere misses, by whether it names a file or a page."""
         named_file = self.FILE_EXT.fullmatch(Path(path).suffix) and not path.lower().endswith(".md")
         return "missing file" if named_file else "unresolved link"
 
-    def markdown_link(self, match):
-        if not match[1]:
-            self.check_href(match[3], self.line_of(match))
-        return super().markdown_link(match)
-
-    def link_definition(self, match):
-        self.check_href(match[1].strip("<>"), self.line)
-        return super().link_definition(match)
-
-    def check_href(self, href, line):
+    def check_href(self, link):
         """Relative link names existing file inside vault, as spelled, page link also its heading."""
-        path, _, fragment = unquote(href).partition("#")
+        href, line = link.text, link.line
+        path = unquote(href).partition("#")[0]
         if ":" in path or path.startswith("//"):
             return
         if path.startswith("/"):
             return self.report(line, f"absolute link: {href}")
         if Scanner.vault_path(path, self.source.path) is None:
             return self.report(line, f"link leaves vault: {href}")
-        target, heading = self.resolve_href(href)
-        if target is not None and self.ITEM.fullmatch(fragment):
-            node = target.source
-            heading = True
-            if node is None or not self.find_item(node, "", fragment):
-                self.report(line, f"missing item: {href}")
+        if link.item and not self.has_item(link):
+            self.report(line, f"missing item: {href}")
         file = os.path.join(os.path.dirname(self.source.fullpath), path)
         if path and not os.path.exists(file):
-            if target:
+            if link.node:
                 return self.report(line, f"link differs from file name: {href}")
             return self.report(line, f"{self.unresolved(path)}: {href}")
-        if target is None and path.lower().endswith(".md"):
+        if link.node is None and path.lower().endswith(".md"):
             return self.report(line, f"unresolved link: {href}")
         if path and os.path.isdir(file) and not self.options.folder_links:
             self.report(line, f"folder link: {href}")
-        elif target is not None and heading is None:
+        elif link.heading is None:
             self.report(line, f"missing heading: {href}")
 
-    def link(self, text, checked=False):
-        self.check_link(text)
-        return super().link(text, checked)
+    @staticmethod
+    def has_item(link):
+        node = link.node.source
+        return node is not None and Converter.find_item(node, link.section, link.item)
 
-    def ref(self, ref, line):
+    def check_ref(self, link):
         """Ref the vault defines, else one with a url."""
-        if self.scanner.refs.resolve(ref) is None and self.scanner.refs.url(ref) is None:
-            self.report(line, f"unresolved ref: {ref}")
-        return super().ref(ref, line)
+        if link.node is None and self.scanner.refs.url(link.text) is None:
+            self.report(link.line, f"unresolved ref: {link.text}")
 
-    def check_link(self, text):
-        name, heading, item, _ = self.parse_target(text)
-        target = self.scanner.resolve(name, self.source.path) if name else self.source
-        if target is None:
-            if not self.attachment(text):
-                self.report(self.line, f"{self.unresolved(name)}: [[{name}]]")
+    def check_wiki(self, link):
+        if link.node is None:
+            if not link.file:
+                self.report(link.line, f"{self.unresolved(link.name)}: [[{link.name}]]")
             return
-        node = target.source
+        node, heading = link.node.source, link.heading
         if (
             heading
             and not heading.startswith("^")
-            and (node is None or not outline.section(self.read_text(node)[0], heading))
+            and (node is None or not outline.section(Converter.read_text(node)[0], heading))
         ):
-            return self.report(self.line, f"missing heading: [[{name}#{heading}]]")
-        if item and (node is None or not self.find_item(node, self.title_section(target, heading), item)):
-            self.report(self.line, f"missing item: [[{text.partition('|')[0].strip()}]]")
+            return self.report(link.line, f"missing heading: [[{link.name}#{heading}]]")
+        if link.item and not self.has_item(link):
+            self.report(link.line, f"missing item: [[{link.text.partition('|')[0].strip()}]]")
 
 
 def remote_problem(url, timeout=10):
@@ -479,11 +455,12 @@ class Checker:
             for key, values in layers.items():
                 level = self.layer(page, key, values)
                 if level is not None:
-                    for target, _, line, _ in scanner.links.of(page):
-                        other = self.layer(target, key, values) if target is not page else None
+                    for link in scanner.links.of(page):
+                        other = self.layer(link.node, key, values) if link.node is not page else None
                         if other is not None and other > level:
-                            path = scanner.rel(target.file)
-                            self.add(page, shown, line, f"{values[level]} page links {values[other]} page: {path}")
+                            path = scanner.rel(link.node.file)
+                            message = f"{values[level]} page links {values[other]} page: {path}"
+                            self.add(page, shown, link.line, message)
                 if page.is_folder and page is not scanner.root:
                     self.check_folder_layer(page, shown, scanner, key, values)
 
@@ -585,7 +562,7 @@ class Checker:
         report = lambda line, msg, whole=False: self.add(page, shown, line, msg, whole=whole)
         source = page.source
         try:
-            text, front, _, _ = read_parts(source.fullpath)
+            text, front, body, start = read_parts(source.fullpath)
         except UnicodeDecodeError:
             return report(1, "not UTF-8")
         for n, line in enumerate(front.splitlines()[1:-1], 2):
@@ -602,7 +579,18 @@ class Checker:
             report(1, Scanner.shadowed_message(page.folder))
         self.check_refs(scanner, page, front, report)
         warn = lambda line, msg: self.add(page, shown, line, msg, True)
-        converter = CheckConverter(page, scanner, report, warn, self.options, self.used.setdefault(scanner, set()))
-        converter.read()
-        converter.front_refs()
-        scanner.links.cache[page] = converter  # its links are read, for no one to read the page again
+        self.check_text(scanner, page, body, start, report, warn)
+
+    def check_text(self, scanner, page, body, start, report, warn):
+        """Links of page and numbers of its lists, which count on by one from any first number, as Markdown
+        renders them (`<ol start>`), in order of lines."""
+        found = {}  # line a paragraph starts at: links in it
+        for link in scanner.links.load(page):
+            if not (link.kind == "ref" and link.start < start):  # one in front matter is checked with it
+                found.setdefault(link.start, []).append(link)
+        numbers = {start + i.line: i for i in outline.items(body) if i.dot and i.number != i.expected}
+        links = LinkCheck(page, scanner, report, warn, self.options, self.used.setdefault(scanner, set()))
+        for line in sorted({*found, *numbers}):
+            if line in numbers:
+                report(line, f"list number {numbers[line].number}, expected {numbers[line].expected}")
+            links.check(found.get(line, ()))

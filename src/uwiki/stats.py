@@ -32,9 +32,10 @@ class Stats:
         for scanner, page, shown in self.vaults.files():
             self.pages.append(self.count(scanner, page, shown))
             scanners[scanner] = None
-            for target, *_ in scanner.links.of(page):
-                if target.source and target.source is not page.source:
-                    self.incoming[target.source.fullpath] = self.incoming.get(target.source.fullpath, 0) + 1
+            for link in scanner.links.of(page):
+                target = link.node.source
+                if target and target is not page.source:
+                    self.incoming[target.fullpath] = self.incoming.get(target.fullpath, 0) + 1
         self.files = Uses(self.vaults).collect().files()
         orphans = {page.source.fullpath for scanner in scanners for page in scanner.links.orphans() if page.source}
         for page in self.pages:

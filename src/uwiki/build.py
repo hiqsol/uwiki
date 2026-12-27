@@ -136,13 +136,13 @@ class Builder:
             for source, body in self.nodes():
                 if not body:
                     continue
-                for target, heading, _, ref in self.scanner.links.of(source):
+                for link in self.scanner.links.of(source):
+                    target, ref, heading = link.node, link.ref, link.where.strip()
                     if target is source:
                         continue
                     if ref:
                         self._backlinks[1].setdefault(target, {}).setdefault((source, ref), (source, ref))
                         continue
-                    heading = (heading or "").strip()
                     if heading and cebabize(heading) == cebabize(target.title):
                         heading = ""
                     entries = self._backlinks[0].setdefault(target, {})

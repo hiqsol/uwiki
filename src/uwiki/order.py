@@ -2,104 +2,64 @@
 
 import os
 
-from .convert import Converter
+from .convert import Converter, Link
 from .vault import read_front_matter
 
 
-class LinkCollector(Converter):
-    """Reads page like renderer does, notes its links, embeds and refs in order: target and heading;
-    and the attachments it references."""
-
-    def __init__(self, page, scanner):
-        super().__init__(page, scanner)
-        self.mode = "md"
-        self.found = []  # (target, heading, line, ref): ref as written for a ref, else ''
-        self.files = set()  # full paths of attachments
-
-    def local_href(self, href, line=None):
-        if self.is_local(href):
-            target, heading = self.resolve_href(href)
-            fragment = href.partition("#")[2]
-            self.note(target, fragment if self.ITEM.fullmatch(fragment) else heading, line)
-        return super().local_href(href, line)
-
-    def link(self, text, checked=False):
-        name, heading, item, _ = self.parse_target(text)
-        target = self.scanner.resolve(name, self.source.path) if name else self.page
-        heading = "" if heading.startswith("^") else heading
-        if item and target is not None:
-            heading = self.title_section(target, heading)
-        self.note(target, " › ".join(filter(None, [heading, item])))
-        return super().link(text, checked)
-
-    def file_src(self, path, image=False):
-        self.files.add(os.path.abspath(path))
-        return super().file_src(path, image)
-
-    def embed_note(self, text):
-        self.link(text)
-        return ""
-
-    def front_refs(self):
-        """Refs in front matter values link the pages defining them, at the key's line, external ones as
-        backrefs only, see Links.targets."""
-        node = self.page.source
-        refs = self.scanner.refs
-        if node is None or not refs:
-            return
-        front = read_front_matter(node.fullpath)
-        for key, ref in refs.front_refs(front):
-            found = refs.resolve(ref)
-            if found is not None:
-                self.note(found.node, "" if found.anchor == found.node.anchor else ref, front.line(key), ref)
-
-    def ref(self, ref, line):
-        """A ref links the page defining it, at the ref, unless it is that definition; an external one as a
-        backref only, see Links.targets."""
-        found = self.scanner.refs.resolve(ref)
-        if found is not None and not self.defines(found, line):
-            self.note(found.node, "" if found.anchor == found.node.anchor else ref, line, ref)
-        return super().ref(ref, line)
-
-    def note(self, target, heading="", line=None, ref=""):
-        if target is not None:
-            self.found.append((target, heading, self.line if line is None else line, ref))
-
-
 class Links:
-    """Links of vault pages, read once: folder page links are its folder's. A vault has its own, `scanner.links`,
-    check puts in what it read."""
+    """Links of vault pages, read once: folder page links are its folder's. A vault has its own, `scanner.links`."""
 
     def __init__(self, scanner):
         self.scanner = scanner
-        self.cache = {}  # node: collector that read it
+        self.cache = {}  # node: Links of page in order, ones leading nowhere too
         self._reach = None
 
+    def load(self, node):
+        """Every link, embed, media source and ref of page or folder page, ValueError for an unreadable one."""
+        if node not in self.cache:
+            converter = Converter(node, self.scanner, follow=False)
+            converter.mode = "md"
+            self.cache[node] = converter.found
+            try:
+                converter.read()
+            except ValueError:
+                self.cache.pop(node)
+                raise
+            converter.found += self.front_refs(node)  # after the text's links: reading order follows the text
+        return self.cache[node]
+
+    def read(self, node):
+        try:
+            return self.load(node)
+        except ValueError:
+            return []
+
     def of(self, node):
-        """Links of page or folder page in order, as (target, heading, line, ref), headings found or None if missing,
-        ref the ref a ref link is, '' for other links."""
-        return self.read(node).found
+        """Links of page or folder page to pages and folders, in order."""
+        return [link for link in self.read(node) if link.node is not None]
 
     def files(self, node):
         """Full paths of attachments the page references, by wiki name, markdown path or raw HTML source."""
-        return self.read(node).files
+        return {os.path.abspath(link.file) for link in self.read(node) if link.file}
 
-    def read(self, node):
-        if node not in self.cache:
-            collector = LinkCollector(node, self.scanner)
-            try:
-                collector.read()
-                collector.front_refs()  # after the text's links: reading order follows the text
-            except ValueError:
-                pass
-            self.cache[node] = collector
-        return self.cache[node]
+    def front_refs(self, node):
+        """Refs in front matter values link the pages defining them, at the key's line."""
+        refs = self.scanner.refs
+        if node.source is None or not refs:
+            return []
+        front = read_front_matter(node.source.fullpath)
+        found = [(refs.resolve(ref), ref, front.line(key)) for key, ref in refs.front_refs(front)]
+        return [
+            Link("ref", ref, line, line, d.node, section="" if d.anchor == d.node.anchor else ref)
+            for d, ref, line in found
+            if d is not None
+        ]
 
     def targets(self, node):
         """Pages and folders node links to, in order of first link; an external ref leads outside the vault,
         not to the page defining it."""
         refs = self.scanner.refs
-        return list(dict.fromkeys(target for target, _, _, ref in self.of(node) if not (ref and refs.external(ref))))
+        return list(dict.fromkeys(link.node for link in self.of(node) if not (link.ref and refs.external(link.ref))))
 
     def reach(self):
         """Node: order it is first reached in, in a breadth-first walk of links from the root folder page."""

@@ -2242,16 +2242,17 @@ class SharedScanTest(unittest.TestCase):
         self.assertNotIn("unlinked mention", run("check", self.vault).stdout)
 
     def test_each_page_is_read_for_links_once(self):
-        from uwiki.order import LinkCollector
+        from uwiki.convert import Converter
 
         collected = []
-        init = LinkCollector.__init__
+        read = Converter.read
 
-        def counted(collector, page, scanner):
-            collected.append(page.name)
-            init(collector, page, scanner)
+        def counted(converter):
+            if not converter.follow:
+                collected.append(converter.page.name)
+            return read(converter)
 
-        with mock.patch.object(LinkCollector, "__init__", counted):
+        with mock.patch.object(Converter, "read", counted):
             res, html = self.build()
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(sorted(collected), ["A", "B", "wiki"])

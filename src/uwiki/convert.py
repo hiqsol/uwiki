@@ -4,6 +4,7 @@ import functools
 import html
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import quote, unquote
@@ -12,7 +13,38 @@ from . import files, outline, render
 from .vault import TITLE, cebabize, read_aliases, read_text, titleize
 
 
+@dataclass
+class Link:
+    """Link, embed, media source or ref in a page and what it leads to."""
+
+    kind: str  # wiki, embed of a file, href, image, file of raw HTML, or ref
+    text: str  # as written: inside of `[[...]]`, path, ref
+    line: int = 0
+    start: int = 0  # line its paragraph starts at
+    node: object = None  # page or folder it leads to, None for none
+    heading: str | None = ""  # as written, of a path the heading its fragment names, None when none does
+    section: str = ""  # heading it leads to in the node, none for the title; the ref for a ref defined in the text
+    item: str = ""  # number path of the list item it leads to
+    file: str | None = None  # attachment it leads to
+    name: str = ""  # of the page, as written
+    description: str = ""
+    aliased: bool = False  # node is found by its alias
+    defined: tuple | None = None  # number path and section of the item an alias is defined in
+
+    @property
+    def ref(self):
+        return self.text if self.kind == "ref" else ""
+
+    @property
+    def where(self):
+        """Heading and item it leads to, as backlinks show them: `Heading › 3`."""
+        return " › ".join(filter(None, [self.section, self.item]))
+
+
 class Converter:
+    """Text of a page with its links converted, for HTML or one markdown file; `found` are its links in order.
+    Without follow embeds of pages are links only, as for reading the links."""
+
     CODE = re.compile(r"(`+).*?\1")
     TITLE = TITLE
     CALLOUT = re.compile(r"^>\s*\[!([\w-]+)\]([+-]?)[ \t]*(.*?)\s*$")
@@ -35,11 +67,13 @@ class Converter:
         r"(?:\|[ \t]*)?"
     )
 
-    def __init__(self, page, scanner, outdir=".", stack=(), source=None, scope=None):
+    def __init__(self, page, scanner, outdir=".", stack=(), source=None, scope=None, follow=True):
         self.page = page
         self.scanner = scanner
         self.scope = scope  # build scope: inside(node) tells links it can lead to, report(source, line, message)
         self.outdir = os.path.abspath(outdir)
+        self.follow = follow
+        self.found = []
         self.embedded = source is not None
         self.source = source or (page.page if page.is_folder and page.page else page)
         self.stack = set(stack) | {self.source.fullpath}
@@ -275,12 +309,20 @@ class Converter:
     def line_of(self, match):
         return self.line + match.string.count("\n", 0, match.start())
 
+    def note(self, link):
+        """Notes the link as found in the line being converted."""
+        link.start = self.line
+        link.line = link.line or self.line
+        self.found.append(link)
+        return link
+
     def markdown_image(self, match):
         """Image of a vault file or a downloaded remote one as the media it is, others as written."""
         if match[1] or match[0].startswith("[["):
             return match[0]  # code, or a wiki link: ![x](a.png) in it is part of its name
         href = match[3]
         path = self.file_ref(href) or self.remote_file(href)
+        self.note(Link("image", href, self.line_of(match), file=path))
         if path is None:
             return match[0]
         fragment = unquote(href).partition("#")[2]
@@ -300,6 +342,7 @@ class Converter:
         value = match[4]
         image = tag == "img" and match[1].lower() == "src"
         path = self.file_ref(value) or (self.remote_file(value) if image else None)
+        self.note(Link("file", value, self.line_of(match), file=path))
         if path is None:
             return match[0]
         src = self.file_src(path, image=image)
@@ -345,13 +388,6 @@ class Converter:
             return text
         return refs.sub(lambda m: self.ref(m[0], self.line + m.string.count("\n", 0, m.start())), text)
 
-    def ref_target(self, ref):
-        """Definition of ref the build shows, else None."""
-        found = self.scanner.refs.resolve(ref)
-        if found is not None and self.scope and not self.scope.inside(found.node):
-            return None
-        return found
-
     def defines(self, found, line):
         """Whether the ref at line of the page is the definition found, not an embedded copy of it."""
         return (
@@ -366,7 +402,12 @@ class Converter:
     def ref(self, ref, line):
         """Ref as HTML: anchor where it is defined, link to the definition, of an external ref to its URL,
         with the definition it has in data-def; as written in markdown and when unresolved."""
-        found = self.ref_target(ref)
+        found = self.scanner.refs.resolve(ref)
+        if not self.defines(found, line):
+            section = "" if found is None or found.anchor == found.node.anchor else ref
+            self.note(Link("ref", ref, line, node=found and found.node, section=section))
+        if found is not None and self.scope and not self.scope.inside(found.node):
+            found = None  # the build does not show it
         if self.mode != "html":
             return ref
         url = self.scanner.refs.url(ref)
@@ -385,36 +426,25 @@ class Converter:
     def markdown_link(self, match):
         if match[1] or match[0].startswith("[[") or match.start() and match.string[match.start() - 1] == "[":
             return match[0]  # code, or inside a wiki link: [[#Logo ![x](a.png)]]
-        href = self.local_href(match[3], self.line_of(match))
-        if href is None:
-            href = self.file_href(match[3])
+        href = self.href(match[3], self.line_of(match))
         return match[0] if href is None else f"[{match[2]}]({href})"
 
     def link_definition(self, match):
         """Reference link definition `[ref]: path.md#heading` points where inline link would."""
-        written = match[1].strip("<>")
-        href = self.local_href(written, self.line)
-        if href is None:
-            href = self.file_href(written)
+        href = self.href(match[1].strip("<>"), self.line)
         return match[0] if href is None else match[0][: match.start(1) - match.start()] + href
 
-    def file_href(self, written):
-        """Where a markdown link to a vault file leads, its fragment kept, as `doc.pdf#page=3`; None for others."""
-        path = self.file_ref(written)
-        return None if path is None else self.file_src(path) + self.fragment(unquote(written).partition("#")[2])
-
-    def local_href(self, href, line=None):
-        """Anchor of vault page or heading relative link points at, None for other links."""
-        if not self.is_local(href):
-            return None
-        target, heading = self.resolve_href(href)
-        if target is None:
-            return None
-        self.check_scope(target, href, line)
-        fragment = unquote(href).partition("#")[2]
-        if self.ITEM.fullmatch(fragment):
-            return "#" + self.item_anchor(target, "", fragment)
-        return "#" + (self.anchor(target, heading) if heading else target.anchor)
+    def href(self, written, line):
+        """Where relative link leads: anchor of a vault page, heading or item, or a vault file, its fragment kept,
+        as `doc.pdf#page=3`; None for other links."""
+        link = self.note(self.resolve_href(written))
+        link.line = line
+        if link.node is None:
+            return link.file and self.file_src(link.file) + self.fragment(unquote(written).partition("#")[2])
+        self.check_scope(link.node, written, line)
+        if link.item:
+            return "#" + self.item_anchor(link.node, "", link.item)
+        return "#" + (self.anchor(link.node, link.heading) if link.heading else link.node.anchor)
 
     def check_scope(self, target, link, line=None, embed=False):
         """Reports link to vault page build leaves out."""
@@ -437,13 +467,34 @@ class Converter:
         return ":" not in path and not path.startswith("/")
 
     def resolve_href(self, href):
-        """Finds target of relative markdown link and heading its fragment slug names, if any."""
+        """Relative markdown link: page and the heading or item its fragment names, or file."""
+        link = Link("href", href)
+        if not self.is_local(href):
+            return link
         path, _, fragment = unquote(href).partition("#")
-        target = self.scanner.resolve_path(path, self.source.path) if path else self.page
-        if target is None or not fragment:
-            return target, ""
-        node = target.source if path else self.source
-        return target, node and self.find_heading(node, fragment)
+        link.node = self.scanner.resolve_path(path, self.source.path) if path else self.page
+        if link.node is None:
+            link.file = self.file_ref(href)
+        elif self.ITEM.fullmatch(fragment):
+            link.item = fragment
+        elif fragment:
+            node = link.node.source if path else self.source
+            link.heading = node and self.find_heading(node, fragment)
+            link.section = link.heading or ""
+        return link
+
+    def resolve_wiki(self, text):
+        """Wiki link: page and heading or item of it as named, the item an alias is defined in, or file."""
+        name, heading, item, description = self.parse_target(text)
+        node, aliased = self.scanner.lookup(name, self.source.path) if name else (self.page, False)
+        link = Link("wiki", text, 0, 0, node, heading, "", item, None, name, description, aliased)
+        if node is None:
+            link.file = self.attachment(text)
+            return link
+        link.section = "" if heading.startswith("^") else self.title_section(node, heading) if item else heading
+        if aliased and not heading and not item and node.source:
+            link.defined = self.alias_item(node.source, name)
+        return link
 
     @classmethod
     def find_heading(cls, page, slug):
@@ -486,7 +537,9 @@ class Converter:
         return self.WIKILINK.sub(self.wikilink, text)
 
     def wikilink(self, match):
-        if match[1] and self.attachment(match[2]):
+        file = match[1] and self.attachment(match[2])
+        if file:
+            self.note(Link("embed", match[2], file=file))
             return self.mark_media(self.embed_file(match[2]), match[0])
         return self.link(match[2])
 
@@ -508,9 +561,9 @@ class Converter:
         """Fragment of an attachment wiki link, `page=3` of `doc.pdf#page=3|Doc`."""
         return text.partition("|")[0].removesuffix("\\").partition("#")[2].strip()
 
-    def attachment_link(self, text):
+    def attachment_link(self, text, path):
         name, _, description = text.partition("|")
-        src = self.file_src(self.attachment(text)) + self.fragment(self.file_fragment(text))
+        src = self.file_src(path) + self.fragment(self.file_fragment(text))
         return f"[{description.strip() or Path(name.partition('#')[0].strip()).name}]({src})"
 
     def embed_file(self, text):
@@ -567,7 +620,7 @@ class Converter:
 
     def embed_note(self, text):
         name, heading, item, _ = self.parse_target(text)
-        if item:
+        if item or not self.follow:
             return self.link(text) + "\n"
         target = self.scanner.resolve(name, self.source.path) if name else self.source
         node = target and target.source
@@ -584,18 +637,18 @@ class Converter:
         return f'\n<div class="embed">\n\n{content}\n\n</div>\n\n'
 
     def link(self, text, checked=False):
-        name, heading, item, description = self.parse_target(text)
+        link = self.note(self.resolve_wiki(text))
+        target, name, heading, item, description = link.node, link.name, link.heading, link.item, link.description
         if name:
-            target, aliased = self.scanner.lookup(name, self.source.path)
-            if not target and self.attachment(text):
-                return self.attachment_link(text)
+            if link.file:
+                return self.attachment_link(text, link.file)
             if not checked:
                 self.check_scope(target, f"[[{text}]]")
-            if aliased:
+            if link.aliased:
                 title = name
-                found = not heading and not item and target.source and self.alias_item(target.source, name)
-                if found:
-                    return f"[{description or title}](#{self.item_anchor(target, found[1], found[0])})"
+                if link.defined:
+                    path, section = link.defined
+                    return f"[{description or title}](#{self.item_anchor(target, section, path)})"
             elif self.names_folder_page(target, name):
                 # [[Card]] to folder page Card.md of Cards/ goes by the page's own title, [[Cards]] by the folder's
                 title = target.page.title

@@ -246,27 +246,11 @@ class Server:
     def target(self, path, kind, text):
         """Node a link leads to, heading and item in it, None if it leads nowhere in the vault."""
         conv = self.source(path)
-        if kind == "wiki":
-            name, heading, item, _ = conv.parse_target(text)
-            node, aliased = self.scanner.lookup(name, conv.source.path) if name else (conv.page, False)
-            if node is None:
-                return None
-            found = aliased and not heading and not item and node.source and conv.alias_item(node.source, name)
-            if found:
-                item, heading = found
-            heading = "" if heading.startswith("^") else heading
-            if item:
-                heading = conv.title_section(node, heading)
-            return node, heading, item
-        if not conv.is_local(text):
+        link = conv.resolve_wiki(text) if kind == "wiki" else conv.resolve_href(text)
+        if link.node is None:
             return None
-        node, heading = conv.resolve_href(text)
-        if node is None:
-            return None
-        fragment = unquote(text).partition("#")[2]
-        if Converter.ITEM.fullmatch(fragment):
-            return node, "", fragment
-        return node, heading or "", ""
+        item, section = link.defined or (link.item, link.section)
+        return link.node, section, item
 
     def file(self, node):
         source = node.source
@@ -539,23 +523,17 @@ class Server:
             keys = next((k for _, p, k in self.item_lines(file) if p == item and section_key(heading) in k), [])
         res = []
         for page in sorted(set(self.pages.values()), key=lambda p: p.source.fullpath if p.source else ""):
-            for target, linked, line, _ in self.scanner.links.of(page):
-                if target is not node or not self.leads(linked or "", heading, item, keys):
-                    continue
-                res.append(self.location(page.source.fullpath, line - 1))
+            for link in self.scanner.links.of(page):
+                if link.node is node and self.leads(link, heading, item, keys):
+                    res.append(self.location(page.source.fullpath, link.line - 1))
         return res
 
     @staticmethod
-    def leads(linked, heading, item, keys):
-        """Whether a link to heading or item text `Heading › 3`, `3` or `Heading` leads where asked."""
-        if not heading and not item:
-            return True
-        section, _, number = linked.rpartition(" › ")
-        if not Converter.ITEM.fullmatch(number):
-            section, number = linked, ""
+    def leads(link, heading, item, keys):
+        """Whether a link to the page leads to the heading, or to the item in any of the section keys."""
         if item:
-            return number == item and section_key(section) in keys
-        return section_key(section) == section_key(heading)
+            return link.item == item and section_key(link.section) in keys
+        return not heading or section_key(link.section) == section_key(heading)
 
     def on_textDocument_documentSymbol(self, params):
         """Headings, the items links can name nested under them."""
