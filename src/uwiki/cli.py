@@ -1,6 +1,7 @@
 """Command line: uwiki <command> <folder|file>... [options]."""
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -104,42 +105,22 @@ def site(args):
     return site.build()
 
 
-SITE_SETS = {"output", "html", "md"}  # the site writes <out>/<name>/index.html
-
-
 def vault_build(name, path, output, options):
     """Build of a vault of a site as `uwiki build path -o output` makes it, attachments copied beside its page
-    unless the config or options say otherwise, the vault config giving defaults, the options of the site given as on the command line; with the option defaults the config gives,
-    for watching to restart on their change."""
+    unless the config or options say otherwise, the vault config giving defaults, the options of the site going
+    before, its globs added; with the option defaults the config gives, for watching to restart on their change."""
     top = parser()
-    top.commands["build"].set_defaults(attachments="copy")
-    argv = ["build", path, "-o", output, *site_argv(top.commands["build"], name, options)]
+    p = top.commands["build"]
+    argv = ["build", path, "-o", output]
+    p.set_defaults(attachments="copy")
+    p.set_defaults(**config_defaults(top, top.parse_args(argv)))
     args = top.parse_args(argv)
-    defaults = config_defaults(top, args)
-    if defaults:
-        top.commands["build"].set_defaults(**defaults)
-        args = top.parse_args(argv)
-    return make_build(args), given_options(args)
-
-
-def site_argv(p, name, options):
-    """Command line options of build that site.toml options of vault name stand for, ConfigError for unknown ones."""
-    dests = {a.dest: a for a in p._actions if a.dest not in NOT_OPTIONS | SITE_SETS}
-    res = []
     for key, value in options.items():
-        dest, flag = key.replace("-", "_"), "--" + key.replace("_", "-")
-        action = dests.get(dest)
-        if isinstance(action, argparse._StoreTrueAction) and isinstance(value, bool):
-            res += [flag] if value else []
-        elif f"no_{dest}" in dests and isinstance(value, bool):
-            res += [] if value else [f"--no-{key.replace('_', '-')}"]
-        elif isinstance(action, argparse._AppendAction) and isinstance(value, (str, list)):
-            res += [f"{flag}={v}" for v in ([value] if isinstance(value, str) else value)]
-        elif type(action) is argparse._StoreAction and isinstance(value, (str, int)) and not isinstance(value, bool):
-            res.append(f"{flag}={value}")
-        else:
+        dest, value = option(p, key, value) if key not in ("output", "html", "md") else (None, None)  # the site's own
+        if dest is None:
             raise ConfigError(f"vault {name}: {key} is no option of build, or not of this type")
-    return res
+        setattr(args, dest, getattr(args, dest) + value if isinstance(value, list) else value)
+    return make_build(args), given_options(args)
 
 
 TEMPLATE = "gh:hiqsol/uwiki"
@@ -196,18 +177,7 @@ def mv(args):
 
 def link(args):
     vaults = Vaults(args.paths, Filter(args.include, args.exclude))
-    changes = link_mentions(
-        vaults,
-        args.mentions_ignore,
-        args.mentions_min_length,
-        args.mentions_ignore_case,
-        args.mentions_self_bold,
-        args.width,
-        args.dry_run,
-        tuple(args.mentions_exclude),
-        args.mentions_every,
-    )
-    for shown, lines in changes:
+    for shown, lines in link_mentions(vaults, CheckOptions.from_values(vars(args)), args.width, args.dry_run):
         if args.dry_run:
             for n, old, new in lines:
                 print(f"{shown}:{n}: {old.strip()}\n{shown}:{n}: {new.strip()}")
@@ -249,35 +219,11 @@ def file_options(args):
     )
 
 
-def check_size(value):
+def check(args):
     try:
-        return parse_size(value) if value else 0
+        options = CheckOptions.from_values(vars(args))
     except (TypeError, ValueError) as e:
         raise UsageError(f"--max-file-size: {e}") from None
-
-
-def check(args):
-    options = CheckOptions(
-        folder_links=not args.no_folder_links,
-        orphans=args.orphans,
-        unlisted=args.unlisted,
-        mentions=args.mentions,
-        mentions_ignore=args.mentions_ignore,
-        mentions_min_length=args.mentions_min_length,
-        mentions_ignore_case=args.mentions_ignore_case,
-        mentions_every=args.mentions_every,
-        mentions_self_bold=args.mentions_self_bold,
-        mentions_exclude=tuple(args.mentions_exclude),
-        max_lines=args.max_lines,
-        max_lines_ignore=tuple(args.max_lines_ignore),
-        acyclic=tuple(args.acyclic),
-        stale_days=args.stale_days,
-        stale_date=tuple(args.stale_date),
-        stale_until=args.stale_until,
-        unused_files=args.unused_files,
-        remote=args.remote,
-        max_file_size=check_size(args.max_file_size),
-    )
     checker = Checker(args.paths, args.include, args.exclude, options)
     code = report(checker.check())
     for warning in checker.warnings:
@@ -440,6 +386,22 @@ def add_build_options(p, output="current"):
     add_filter(p)
 
 
+def add_mentions(p, ignore, min_length, every, self_bold, exclude):
+    """Options saying what a mention is, with the help each has in the command."""
+    p.add_argument("--mentions-ignore", action="append", default=[], metavar="TERM", help=f"{ignore}; repeatable")
+    p.add_argument("--mentions-min-length", type=int, default=3, metavar="N", help=f"{min_length}, default: 3")
+    p.add_argument("--mentions-ignore-case", action="store_true", help="mentions match in any case")
+    p.add_argument("--mentions-every", action="store_true", help=every)
+    p.add_argument("--mentions-self-bold", action="store_true", help=self_bold)
+    p.add_argument(
+        "--mentions-exclude",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help=f"{exclude}, glob from the config folder; repeatable",
+    )
+
+
 def add_watch_options(p):
     p.add_argument("-q", "--quiet", action="store_true", help="print errors only")
 
@@ -518,37 +480,13 @@ def parser():
         help="warn about the first plain text mention of a page title or alias a page does not link, "
         "exit code stays as is",
     )
-    p.add_argument(
-        "--mentions-ignore",
-        action="append",
-        default=[],
-        metavar="TERM",
-        help="title or alias not to warn about; repeatable",
-    )
-    p.add_argument(
-        "--mentions-min-length",
-        type=int,
-        default=3,
-        metavar="N",
-        help="shortest title or alias to warn about, default: 3",
-    )
-    p.add_argument("--mentions-ignore-case", action="store_true", help="mentions match in any case")
-    p.add_argument(
-        "--mentions-every",
-        action="store_true",
-        help="warn about every plain text mention, also of pages the page links",
-    )
-    p.add_argument(
-        "--mentions-self-bold",
-        action="store_true",
-        help="warn about a mention of the page itself not in bold, a term rather than a word",
-    )
-    p.add_argument(
-        "--mentions-exclude",
-        action="append",
-        default=[],
-        metavar="GLOB",
-        help="pages mentions leaves alone, glob from the config folder; repeatable",
+    add_mentions(
+        p,
+        ignore="title or alias not to warn about",
+        min_length="shortest title or alias to warn about",
+        every="warn about every plain text mention, also of pages the page links",
+        self_bold="warn about a mention of the page itself not in bold, a term rather than a word",
+        exclude="pages mentions leaves alone",
     )
     p.add_argument("--max-lines", type=int, default=0, metavar="N", help="report pages longer than N lines")
     p.add_argument(
@@ -611,25 +549,13 @@ def parser():
     add_paths(p, "folders or files to link mentions in")
     p.add_argument("--dry-run", action="store_true", help="print every changed line instead, before and after")
     p.add_argument("-w", "--width", type=int, default=WIDTH, help=f"rewrap lines longer than this, default: {WIDTH}")
-    p.add_argument(
-        "--mentions-ignore", action="append", default=[], metavar="TERM", help="title or alias not to link; repeatable"
-    )
-    p.add_argument(
-        "--mentions-min-length", type=int, default=3, metavar="N", help="shortest title or alias to link, default: 3"
-    )
-    p.add_argument("--mentions-ignore-case", action="store_true", help="mentions match in any case")
-    p.add_argument(
-        "--mentions-every",
-        action="store_true",
-        help="link every plain text mention, not only the first one of a page the page does not link",
-    )
-    p.add_argument("--mentions-self-bold", action="store_true", help="make mentions of the page itself bold")
-    p.add_argument(
-        "--mentions-exclude",
-        action="append",
-        default=[],
-        metavar="GLOB",
-        help="pages not to link mentions in, glob from the config folder; repeatable",
+    add_mentions(
+        p,
+        ignore="title or alias not to link",
+        min_length="shortest title or alias to link",
+        every="link every plain text mention, not only the first one of a page the page does not link",
+        self_bold="make mentions of the page itself bold",
+        exclude="pages not to link mentions in",
     )
     add_filter(p)
     p.set_defaults(func=link)
@@ -801,6 +727,30 @@ def require_config(args):
         )
 
 
+def options_of(p):
+    """Options of a command a config can give, by name."""
+    return {a.dest: a for a in p._actions if a.dest not in NOT_OPTIONS}
+
+
+def option(p, key, value):
+    """Name and value of option key of command p as parsed from the command line, `folder-links = false` standing
+    for `--no-folder-links`; name None when p has no such option or value is not of its type."""
+    options = options_of(p)
+    name = key.replace("-", "_")
+    if isinstance(options.get(f"no_{name}"), argparse._StoreTrueAction) and isinstance(value, bool):
+        return f"no_{name}", not value
+    action = options.get(name)
+    if isinstance(action, argparse._StoreTrueAction):
+        return (name, value) if isinstance(value, bool) else (None, None)
+    if isinstance(action, argparse._AppendAction) or action and action.nargs:
+        values = value if isinstance(value, list) else [value]
+        return (name, list(values)) if all(isinstance(v, str) for v in values) else (None, None)
+    if action and isinstance(value, (str, int)) and not isinstance(value, bool):
+        with contextlib.suppress(ValueError):
+            return name, (action.type or str)(value)
+    return None, None
+
+
 def config_defaults(top, args):
     """Defaults of command options from the config of the vault given paths are in,
     exclude and include globs matching from the config folder."""
@@ -808,29 +758,21 @@ def config_defaults(top, args):
         return {}
     config = vault_config(args)
     p = top.commands[args.command]
-    dests = {a.dest: a for a in p._actions if a.dest not in NOT_OPTIONS}
-    known = {a.dest for sub in top.commands.values() for a in sub._actions}
+    known = {name.removeprefix("no_") for sub in top.commands.values() for name in options_of(sub)}
+    own = config.data.get(args.command)
     res = {}
     for key, value in config.options(args.command, TAKES.get(args.command, ())).items():
         if key in CONFIG_ONLY or isinstance(value, dict):  # a table in a command table configures more than options
             continue
-        name = key.replace("-", "_")
-        if name in dests:
-            action = dests[name]
-            if isinstance(action, argparse._AppendAction):
-                value = list(value) if isinstance(value, list) else [value]
-            if name in ("exclude", "include"):
-                value = config.globs(value)
-            res[name] = value
-        elif f"no_{name}" in dests and isinstance(value, bool):
-            res[f"no_{name}"] = not value
-        elif (
-            isinstance(config.data.get(args.command), dict)
-            and key in config.data[args.command]
-            or name not in known
-            and f"no_{name}" not in known
-        ):
-            raise ConfigError(f"{config.path}: unknown option {key} of {args.command}")
+        name = key.replace("-", "_").removeprefix("no_")
+        if not {name, f"no_{name}"} & set(options_of(p)):
+            if name not in known or isinstance(own, dict) and key in own:
+                raise ConfigError(f"{config.path}: unknown option {key} of {args.command}")
+            continue  # of another command
+        dest, value = option(p, key, value)
+        if dest is None:
+            raise ConfigError(f"{config.path}: option {key} of {args.command} is not of its type")
+        res[dest] = config.globs(value) if dest in ("exclude", "include") else value
     return res
 
 

@@ -94,35 +94,36 @@ class Config:
             res.update(value)
         return res
 
+    def filter(self, command, include=(), exclude=()):
+        """Filter of the exclude and include globs the config gives command, with others added."""
+        options = self.options(command, ())
+        listed = lambda key: self.globs(options.get(key, []))
+        return Filter([*listed("include"), *include], [*listed("exclude"), *exclude])
+
+    def check_table(self, name, fits, what):
+        """Table `[check] name` with every value fitting."""
+        table = self.data.get("check", {})
+        res = table.get(name, {}) if isinstance(table, dict) else {}
+        if not isinstance(res, dict) or not all(map(fits, res.values())):
+            raise ConfigError(f"{self.path}: check.{name} should be a table of {what}")
+        return res
+
     @property
     def layers(self):
         """Front matter keys with their values in layer order, `[check] layers.KEY = [values]`."""
-        table = self.data.get("check", {})
-        layers = table.get("layers", {}) if isinstance(table, dict) else {}
-        if not isinstance(layers, dict) or not all(
-            isinstance(v, list) and all(isinstance(x, str) for x in v) for v in layers.values()
-        ):
-            raise ConfigError(f"{self.path}: check.layers should be a table of keys with lists of values")
-        return layers
+        fits = lambda values: isinstance(values, list) and all(isinstance(value, str) for value in values)
+        return self.check_table("layers", fits, "keys with lists of values")
 
     @property
     def inverse(self):
         """Page valued front matter keys with the key naming back, `[check] inverse.supersedes = "superseded_by"`."""
-        table = self.data.get("check", {})
-        pairs = table.get("inverse", {}) if isinstance(table, dict) else {}
-        if not isinstance(pairs, dict) or not all(isinstance(v, str) for v in pairs.values()):
-            raise ConfigError(f"{self.path}: check.inverse should be a table of keys with the key naming back")
-        return pairs
+        return self.check_table("inverse", lambda key: isinstance(key, str), "keys with the key naming back")
 
     @property
     def code_paths(self):
         """Page globs with the folder code spans in those pages name paths in, `[check.code-paths]
         "skills/**/map.md" = "docs"`, both from the config folder."""
-        table = self.data.get("check", {})
-        paths = table.get("code-paths", {}) if isinstance(table, dict) else {}
-        if not isinstance(paths, dict) or not all(isinstance(v, str) for v in paths.values()):
-            raise ConfigError(f"{self.path}: check.code-paths should be a table of page globs with folders")
-        return paths
+        return self.check_table("code-paths", lambda folder: isinstance(folder, str), "page globs with folders")
 
     def text(self):
         """Config as its file has it: uwiki.toml whole, comments too, `[tool.uwiki]` of pyproject.toml

@@ -10,7 +10,7 @@ from urllib.parse import quote, unquote
 
 from .config import Config
 from .convert import Converter
-from .vault import Filter, Scanner, Vaults, read_parts
+from .vault import Scanner, Vaults, read_parts
 
 
 class MoveError(ValueError):
@@ -46,10 +46,7 @@ class Move:
         self.src = self.rel(source)
         self.dst = self.rel(target)
         # files the config of the vault or the options leave out keep their text, e.g. a built wiki
-        config = Config.load(self.root)
-        options = config.options("mv", ())
-        listed = lambda key: config.globs(options.get(key, []))
-        self.old = Scanner(self.root, Filter([*listed("include"), *include], [*listed("exclude"), *exclude]))
+        self.old = Scanner(self.root, Config.load(self.root).filter("mv", include, exclude))
         self.old.scan()
         files = self.old.files()
         self.new = Scanner.from_files(self.root, [self.moved(f) for f in files])

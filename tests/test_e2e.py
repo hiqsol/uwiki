@@ -2179,6 +2179,70 @@ class SharedScanTest(unittest.TestCase):
         self.assertEqual((res.returncode, res.stderr), (0, ""))
 
 
+class OptionTypesTest(unittest.TestCase):
+    """uwiki.toml and site.toml give options as the command line does, of the same types."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.vault = os.path.join(self.tmp.name, "wiki")
+        write(os.path.join(self.vault, "README.md"), "See [[A]] and [[B]].\n")
+        write(os.path.join(self.vault, "A.md"), '---\nsupersedes: "[[B]]"\n---\nPage A.\n')
+        write(os.path.join(self.vault, "B.md"), '---\nsupersedes: "[[A]]"\n---\nPage B, [[A]].\n')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def config(self, text):
+        write(os.path.join(self.vault, "uwiki.toml"), text)
+
+    def test_wrong_types(self):
+        for text, error in (
+            ('[check]\norphans = "yes"\n', "option orphans of check is not of its type"),
+            ("[check]\nacyclic = 1\n", "option acyclic of check is not of its type"),
+            ('[check]\nmax-lines = "many"\n', "option max-lines of check is not of its type"),
+            ("[check]\nmax-lines = true\n", "option max-lines of check is not of its type"),
+            ("[check]\nmax-lines = []\n", "option max-lines of check is not of its type"),
+            ('[check]\nfolder-links = "no"\n', "option folder-links of check is not of its type"),
+            ("exclude = [1]\n", "option exclude of check is not of its type"),
+            ("[check]\nnope = 1\n", "unknown option nope of check"),
+            ("[check]\nlive = true\n", "unknown option live of check"),  # of another command, in the table of this
+        ):
+            with self.subTest(text=text):
+                self.config(text)
+                res = run("check", self.vault)
+                self.assertEqual(res.returncode, 2, res.stdout)
+                self.assertIn(error, res.stderr)
+
+    def test_values_as_the_command_line_takes_them(self):
+        self.config('live = true\nexclude = "B.md"\n[check]\nmax-lines = "1"\nmax-file-size = 5000\n')
+        res = run("check", self.vault)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("A.md:2: 4 lines, more than 1", res.stdout)
+        self.assertIn("unresolved link: [[B]]", res.stdout)
+
+    def test_one_value_for_a_list_in_check_and_build(self):
+        self.config('[check]\nacyclic = "supersedes"\n')
+        self.assertIn("supersedes chain leads back to it", run("check", self.vault).stdout)
+        out = os.path.join(self.tmp.name, "out.html")
+        self.assertEqual(run("build", self.vault, "-o", out).returncode, 0)
+        self.assertIn("supersedes chain leads back to it", read(out))
+
+    def test_site_overrides_the_vault_config_both_ways(self):
+        site = os.path.join(self.tmp.name, "site")
+        page = os.path.join(site, "pages", "wiki", "index.html")
+        vault = '[vaults]\nwiki = { path = "../wiki", %s }\n'
+        self.config('exclude = ["A.md"]\n[build]\nlive = true\nbacklinks = false\n')
+        write(os.path.join(site, "site.toml"), vault % 'title = "Wiki"')
+        self.assertEqual(run("site", "build", site).returncode, 0)
+        self.assertIn("uwiki-reload", read(page))
+        self.assertEqual(page_data(read(page))["backlinks"], {})
+        write(os.path.join(site, "site.toml"), vault % 'live = false, backlinks = true, exclude = "nothing"')
+        self.assertEqual(run("site", "build", site).returncode, 0)
+        self.assertNotIn("uwiki-reload", read(page))
+        self.assertIn("b", page_data(read(page))["backlinks"])
+        self.assertNotIn("Page A.", read(page))  # globs of the config stay
+
+
 class WatchersTest(unittest.TestCase):
     def test_first_is_called_once_after_the_first_good_build(self):
         """serve --open opens the page once there is one."""

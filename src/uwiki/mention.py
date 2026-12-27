@@ -31,10 +31,11 @@ class Mentions:
         r"""|\*\*[^*\n]+?\*\*"""
     )
 
-    def __init__(self, scanner, ignore=(), min_length=3, ignore_case=False):
+    def __init__(self, scanner, options):
         self.scanner = scanner
         self.refs = scanner.refs
-        self.ignore_case = ignore_case
+        self.options = options  # CheckOptions, its mentions ones
+        ignore, min_length = options.mentions_ignore, options.mentions_min_length
         ignored = {term.lower() for term in ignore}  # in any case, as terms match: CLAUDE.md is no Claude
         exact, plural = {}, {}  # term in lower case: (node, term as written, name a link takes)
         for node in scanner.pages().values():
@@ -102,15 +103,16 @@ class Mentions:
                 if self.terms[m[0].lower()] is None or m.start() < spill:
                     continue
                 node, term, name = self.terms[m[0].lower()]
-                if node is page and not own or not (self.ignore_case or m[0][0] == term[0]):
+                if node is page and not own or not (self.options.mentions_ignore_case or m[0][0] == term[0]):
                     continue
                 yield Mention(start - 1 + n, m.start(), m.end(), m[0], node, term, name, node is page)
 
-    def unlinked(self, page, every=False, own=False):
+    def unlinked(self, page):
         """Mentions to link: the first one of each page the page does not link yet, by name or path, or every one
-        with every; with own also mentions of the page itself."""
+        with mentions_every; with mentions_self_bold also mentions of the page itself."""
+        every = self.options.mentions_every
         linked, seen = set() if every else set(self.scanner.links.targets(page)), set()
-        for mention in self.find(page, own):
+        for mention in self.find(page, self.options.mentions_self_bold):
             if not mention.own:
                 if mention.node in linked or mention.node in seen:
                     continue
@@ -219,28 +221,17 @@ class Mentions:
         return f"[[{name}\\|{text}]]" if table else f"[[{name}|{text}]]"
 
 
-def link_mentions(
-    vaults,
-    ignore=(),
-    min_length=3,
-    ignore_case=False,
-    self_bold=False,
-    width=WIDTH,
-    dry_run=False,
-    exclude=(),
-    every=False,
-):
-    """Links plain mentions in pages of vaults but those an exclude glob from the config folder matches: the first one
-    of each page a page does not link yet, every one with every, as check warns about them; with self_bold makes
-    mentions of the page itself bold, rewraps lines longer than width, yields path shown and its changed lines as
+def link_mentions(vaults, options, width=WIDTH, dry_run=False):
+    """Links plain mentions in pages of vaults, as `check --mentions` with the options warns about them; makes own terms
+    it warns about bold, rewraps lines longer than width, yields path shown and its changed lines as
     (line number, old, new); dry run writes nothing."""
     mentions = {}
     for scanner, page, shown in vaults.files():
         if scanner not in mentions:
-            mentions[scanner] = Mentions(scanner, ignore, min_length, ignore_case)
-        if page.source is None or scanner.matches(page, exclude):
+            mentions[scanner] = Mentions(scanner, options)
+        if page.source is None or scanner.matches(page, options.mentions_exclude):
             continue
-        found = list(mentions[scanner].unlinked(page, every, own=self_bold))
+        found = list(mentions[scanner].unlinked(page))
         if not found:
             continue
         with open(page.source.fullpath, encoding="utf-8") as f:

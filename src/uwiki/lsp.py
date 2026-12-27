@@ -17,7 +17,7 @@ from urllib.parse import quote, unquote, urlparse
 from .check import Checker, CheckOptions
 from .config import Config
 from .convert import Converter
-from .vault import FRONT_MATTER, Filter, Vaults, cebabize, read_aliases
+from .vault import FRONT_MATTER, Vaults, cebabize, read_aliases
 
 HOVER_LINES = 12
 SYMBOL_WIDTH = 60
@@ -171,11 +171,7 @@ class Server:
     # vault
 
     def scan(self):
-        config = Config.load(self.root)
-        options = config.options("check", ())
-        self.vaults = Vaults(
-            [self.root], Filter(config.globs(options.get("include", [])), config.globs(options.get("exclude", [])))
-        )
+        self.vaults = Vaults([self.root], Config.load(self.root).filter("check"))
         self.scanner, self.pages = self.vaults.vault(self.root)
 
     def node(self, path):

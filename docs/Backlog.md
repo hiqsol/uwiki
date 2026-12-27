@@ -21,12 +21,6 @@ Large photos are shrunk, converted to WebP and given `srcset` widths on copy, as
 Needs an image library, Pillow, as an optional dependency. Done when a copied 4000px JPEG is served
 as WebP widths with the original linked.
 
-## Shared build options
-
-Resolve build options once from typed values for CLI, vault config and site config.
-Site build should pass options directly to the builder and avoid turning them into CLI arguments.
-Done when each source of options validates the same types and a site can override a vault's true option with false.
-
 ## Browser smoke tests
 
 Open a built fixture in a browser and exercise search, deep links and reload.

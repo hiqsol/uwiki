@@ -40,14 +40,16 @@ class CheckOptions:
     @classmethod
     def from_values(cls, values):
         """Options of config values, as `check` takes them: `folder-links = false`, `no-folder-links = true`."""
-        names = {field.name for field in fields(cls)}
+        names = {field.name: field for field in fields(cls)}
         res = {}
         for key, value in values.items():
             name = key.replace("-", "_")
             if name == "max_file_size":
                 res[name] = parse_size(value) if value else 0
             elif name in names:
-                res[name] = tuple(value) if isinstance(value, list) else value
+                if isinstance(names[name].default, tuple):  # one value or a list
+                    value = tuple(value) if isinstance(value, (list, tuple)) else (value,)
+                res[name] = value
             elif name.startswith("no_") and name[3:] in names:
                 res[name[3:]] = not value
         return cls(**res)
@@ -425,11 +427,8 @@ class Checker:
             if scanner.matches(page, self.options.mentions_exclude):
                 continue
             if scanner not in mentions:
-                o = self.options
-                mentions[scanner] = Mentions(scanner, o.mentions_ignore, o.mentions_min_length, o.mentions_ignore_case)
-            for mention in mentions[scanner].unlinked(
-                page, self.options.mentions_every, own=self.options.mentions_self_bold
-            ):
+                mentions[scanner] = Mentions(scanner, self.options)
+            for mention in mentions[scanner].unlinked(page):
                 if mention.own:
                     self.add(page, shown, mention.line + 1, f"own term not bold: {mention.text}", True)
                 else:
