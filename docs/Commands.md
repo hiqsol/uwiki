@@ -66,7 +66,7 @@ on `http://127.0.0.1:8000`, reloading the page, its blocks with `data-line` of t
 both restart on change of uwiki's own code, as on upgrade, unless it fails to import,
 and of options the config gives them.
 `watch --live` for a web server serving the output: the page asks the server for its `Last-Modified`
-every 5 seconds while shown and reloads, keeping the scroll position and search, when the wiki was built again;
+every 5 seconds while shown and reloads, keeping the place read and search, when the wiki was built again;
 output files are replaced at once, never served half written.
 
 ## check

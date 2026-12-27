@@ -1382,6 +1382,72 @@
     }
   }
 
+  // the place read is kept in the history entry as the page at the top of the window and how far into it:
+  // the browser itself keeps pixels, and with sizes of pages estimated till drawn these are another place
+  // once the wiki is opened again, by a reload, a step back or a tab restored
+  var SAVE_DELAY = 200;
+
+  function placeRead() {
+    var list = shownPages;
+    var lo = 0, hi = list.length - 1, at = { top: window.scrollY };
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1, r = boxOf(list[mid]).getBoundingClientRect();
+      if (r.top <= 0) {
+        at.page = list[mid].id;
+        at.offset = -r.top;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return at;
+  }
+
+  function bindPlace() {
+    var saved = history.state && history.state.place;
+    var timer = null, restoring = false;
+    function save() {
+      clearTimeout(timer);
+      timer = null;
+      if (restoring) return;
+      try {
+        history.replaceState(Object.assign({}, history.state, { place: placeRead() }), "");
+      } catch (e) {}
+    }
+    window.addEventListener("scroll", function () {
+      clearTimeout(timer);
+      timer = setTimeout(save, SAVE_DELAY);
+    }, { passive: true });
+    window.addEventListener("pagehide", save);
+    document.addEventListener("visibilitychange", function () { if (document.hidden) save(); });
+    if (!saved) return;
+
+    // the browser would scroll to its pixels or to the hash till the page is loaded
+    restoring = true;
+    history.scrollRestoration = "manual";
+    var USER = ["wheel", "touchstart", "pointerdown", "keydown"];
+    function done() {
+      if (!restoring) return;
+      restoring = false;
+      history.scrollRestoration = "auto";
+      USER.forEach(function (type) { window.removeEventListener(type, done, true); });
+      save();
+    }
+    USER.forEach(function (type) { window.addEventListener(type, done, { capture: true, passive: true }); });
+    // pages drawn near the window get their real sizes and move the page, so a few frames correct the scroll
+    function restore(frames, then) {
+      if (!restoring) return;
+      var h = saved.page && document.getElementById(saved.page);
+      var off = h ? boxOf(h).getBoundingClientRect().top + saved.offset : (saved.top || 0) - window.scrollY;
+      if (Math.abs(off) >= 1) window.scrollBy(0, off);
+      if (frames > 0) requestAnimationFrame(function () { restore(frames - 1, then); });
+      else if (then) then();
+    }
+    restore(5);
+    if (document.readyState === "complete") restore(10, done);
+    else window.addEventListener("load", function () { restore(10, done); });
+  }
+
   // hover preview: a vault link shows its page or section in a popover, cloned from this page,
   // links in it preview too, up to MAX_PREVIEWS deep; mouse only, touch taps follow links
 
@@ -1823,7 +1889,7 @@
       var a = e.target.closest(".item-anchor, .ref-def[href^='#']");
       if (!a) return;
       e.preventDefault();
-      history.replaceState(null, "", a.getAttribute("href"));
+      history.replaceState(history.state, "", a.getAttribute("href"));
       var done = function () {
         a.classList.add("copied");
         setTimeout(function () { a.classList.remove("copied"); }, 1200);
@@ -2342,6 +2408,7 @@
   bindItems();
   bindCode();
   restoreQuery();
+  bindPlace();
   spy();
   // search index and links to pages, built when the page is idle so the first search and filter are quick
   if ("requestIdleCallback" in window) {

@@ -1,7 +1,6 @@
 
-// live reload, added by uwiki serve and build --live: reloads after a rebuild, keeps scroll position and search;
-// the position is the page at the top of the window and how far into it, as pages far from the window
-// have sizes estimated till drawn.
+// live reload, added by uwiki serve and build --live: reloads after a rebuild, keeps the search;
+// the place read is kept by uwiki.js, as on any reload.
 // serve: the server tells the id of its last build; page: a web server serving the built file tells
 // its Last-Modified, newer than the one this page came with after a rebuild
 (function () {
@@ -12,24 +11,6 @@
   if (!SERVE && !/^https?:$/.test(location.protocol)) return;  // a file opened from disk has no server to ask
   var query = document.getElementById("query");
 
-  function position() {
-    var boxes = document.querySelectorAll(".content > section");
-    for (var i = 0; i < boxes.length; i++) {
-      var r = boxes[i].getBoundingClientRect();
-      if (!boxes[i].hidden && r.bottom > 0) return { page: boxes[i].firstElementChild.id, offset: -r.top };
-    }
-    return {};
-  }
-
-  // pages drawn near the window get their real sizes and move the page, so a few frames correct the scroll
-  function restore(saved, frames) {
-    var h = saved.page && document.getElementById(saved.page);
-    if (!h) return window.scrollTo(saved.x, saved.y);
-    var off = h.parentNode.getBoundingClientRect().top + saved.offset;
-    if (Math.abs(off) >= 1) window.scrollTo(saved.x, window.scrollY + off);
-    if (frames > 0 && Math.abs(off) >= 1) requestAnimationFrame(function () { restore(saved, frames - 1); });
-  }
-
   try {
     var saved = JSON.parse(sessionStorage.getItem(KEY) || "null");
     sessionStorage.removeItem(KEY);
@@ -38,7 +19,6 @@
         query.value = saved.q;
         query.dispatchEvent(new Event("input"));
       }
-      requestAnimationFrame(function () { restore(saved, 10); });
     }
   } catch (e) {}
 
@@ -90,9 +70,7 @@
       status(true);
       if (!yes) return later(EVERY);
       try {
-        var at = position();
-        sessionStorage.setItem(KEY, JSON.stringify({ x: window.scrollX, y: window.scrollY, q: query.value,
-                                                     page: at.page, offset: at.offset }));
+        sessionStorage.setItem(KEY, JSON.stringify({ q: query.value }));
       } catch (e) {}
       location.reload();
     }, function () {
