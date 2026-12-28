@@ -347,6 +347,38 @@ class BrowserTest(unittest.TestCase):
         self.page.wait_for_timeout(500)
         self.assert_near(place)
 
+    def test_back_and_forward_within_the_page_keep_the_place(self):
+        for start in ("", "#beta--second"):
+            with self.subTest(start=start):
+                self.page.goto("about:blank")
+                self.page.goto(self.url + start)
+                self.page.wait_for_timeout(400)
+                self.page.evaluate("document.getElementById('gamma').scrollIntoView()")
+                self.page.evaluate("window.scrollBy(0, 332)")
+                place = self.place()
+                self.assertEqual(place[0], "gamma")
+                # followed at once, before the place is saved by the timer
+                self.page.evaluate(
+                    "window.scrollBy(0, 40); document.querySelector('.content a[href=\"#alpha\"]').click()"
+                )
+                place[1] += 40
+                self.page.wait_for_timeout(400)
+                self.assertEqual(self.place()[0], "alpha")
+                self.page.evaluate("window.scrollBy(0, 150)")
+                self.page.wait_for_timeout(400)
+                followed = self.place()
+                self.page.go_back()
+                self.page.wait_for_timeout(400)
+                self.assert_near(place)
+                self.page.go_forward()
+                self.page.wait_for_timeout(400)
+                self.assert_near(followed)
+                self.page.go_back()
+                self.page.wait_for_timeout(400)
+                self.page.reload()
+                self.page.wait_for_timeout(500)
+                self.assert_near(place)
+
     def assert_near(self, place):
         """Within a pixel, page tops are fractions of one."""
         page, offset = self.place()
