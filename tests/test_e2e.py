@@ -3312,6 +3312,7 @@ class SiteTest(unittest.TestCase):
         self.assertIn('<a href="alpha/">alpha</a> <time data-page="alpha/">', index)
         self.assertIn('<a href="beta/">beta</a>', index)
         self.assertIn("<svg", index)  # the wordmark
+        self.assertIn('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg ', index)
         alpha, beta = read(self.page("alpha")), read(self.page("beta"))
         self.assertIn('id="up" href="../"', alpha)  # [build] options for every vault, up from the site root
         self.assertIn("Last-Modified", alpha)

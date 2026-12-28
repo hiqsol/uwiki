@@ -12,7 +12,7 @@ import tomllib
 from dataclasses import dataclass, field
 
 from .attachments import Copies, folder_name
-from .build import Builder, UsageError, is_built_html, read_asset, write_atomic
+from .build import Builder, UsageError, icon, is_built_html, read_asset, write_atomic
 from .config import ConfigError
 from .watch import Watcher, Watchers, try_restart
 
@@ -130,6 +130,7 @@ class Site:
             "site.html",
             {
                 "title": html.escape(self.title),
+                "icon": icon(),
                 "logo": read_asset("logo.svg").strip(),
                 "items": items,
             },
