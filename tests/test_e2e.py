@@ -2033,6 +2033,21 @@ class WatchTest(unittest.TestCase):
         finally:
             watch.stop()
 
+    def test_watches_symlinked_page(self):
+        page = os.path.join(self.tmp.name, "ext", "E.md")
+        write(page, "Page E.\n")
+        os.symlink(page, os.path.join(self.vault, "E.md"))
+        watch = Background("watch", self.vault, "-o", self.out)
+        try:
+            self.assertIn("built 3 pages", watch.line())
+            new = page + ".new"
+            write(new, "Page E changed.\n")
+            os.replace(new, page)  # as editors save
+            self.assertIn("built 3 pages", watch.line())
+            self.assertIn("Page E changed.", read(self.out))
+        finally:
+            watch.stop()
+
     def test_watches_new_and_symlinked_folders(self):
         ext, later = os.path.join(self.tmp.name, "ext"), os.path.join(self.tmp.name, "later")
         write(os.path.join(ext, "E.md"), "Page E.\n")
@@ -2495,6 +2510,14 @@ class CommonMarkTest(unittest.TestCase):
         self.assertIn("<p><s>gone</s></p>", self.html)
         self.assertIn("<td>1</td>", self.html)
         self.assertIn('<div class="callout-title">Title with <strong>bold</strong></div>', self.html)
+
+    def test_runs_of_spaces_in_tasks_are_gaps(self):
+        from uwiki import render
+
+        gap = ' <span class="column-gap"></span>'
+        self.assertIn(f"> T-5{gap}label *{gap}working</li>", render.html("- [ ] T-5     label *  working\n"))
+        self.assertIn("One.  Two</li>", render.html("- [ ] One.  Two\n"))  # two spaces after a sentence
+        self.assertNotIn("column-gap", render.html("- a   b\n\n- [ ] `a   b`\n"))
 
     def test_bare_links_and_emails_are_linked(self):
         self.assertIn(

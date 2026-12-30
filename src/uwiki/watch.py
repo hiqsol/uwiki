@@ -104,7 +104,8 @@ class Watcher:
         scanner.scan(links=False)
         vault = stats(f for f in scanner.file_paths() if f not in self.outputs)
         code = stats(code_files())
-        folders = [*scanner.folders, *map(os.path.dirname, code), *Config.folders(self.root)]
+        linked = [os.path.dirname(os.path.realpath(f)) for f in vault if os.path.islink(f)]  # events come there
+        folders = [*scanner.folders, *linked, *map(os.path.dirname, code), *Config.folders(self.root)]
         self.folders = {os.path.realpath(f) for f in folders}
         return vault, code, stats(Config.files(self.root))
 

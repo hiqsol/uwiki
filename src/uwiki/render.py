@@ -12,6 +12,7 @@ from markdown_it.token import Token
 
 HEADING_ID = re.compile(r"(?:^|[ \t]+)\{#([^\s}]+)\}[ \t]*$")
 TASK = re.compile(r"\[([ xX])\][ \t]+")
+COLUMN_GAP = re.compile(r" {3,}|(?<![.!?]) {2}")  # two spaces after a sentence are none
 
 
 @functools.cache
@@ -68,3 +69,22 @@ def task_lists(state):
         box.content = f'<input type="checkbox" class="task-list-item-checkbox" disabled{checked}> '
         children.insert(k, box)
         tokens[i - 2].attrJoin("class", "task-list-item")
+        tokens[i].children = [part for child in children for part in column_gaps(child)]
+
+
+def column_gaps(token):
+    """Text token of a task split at runs of spaces, which align columns of a plain text list, a gap for each,
+    as HTML shows a run as one space."""
+    if token.type != "text" or not COLUMN_GAP.search(token.content):
+        return [token]
+    res = []
+    for n, text in enumerate(COLUMN_GAP.split(token.content)):
+        if n:
+            gap = Token("html_inline", "", 0)
+            gap.content = ' <span class="column-gap"></span>'
+            res.append(gap)
+        if text:
+            part = Token("text", "", 0)
+            part.content = text
+            res.append(part)
+    return res

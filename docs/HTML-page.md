@@ -5,6 +5,7 @@
 ## Pages
 
 - pages render as GitHub and Obsidian show them: CommonMark with tables, task lists and strikethrough;
+  runs of spaces in a task, as between columns of a `TODO.md`, show as gaps;
   a page is laid out and drawn as it nears the window, so a long vault opens fast
 - hover preview of a link target under the folders it is in, a page's with its metadata and front matter
   folded top right of its header, links in it preview too, sidebar entries beside the sidebar
