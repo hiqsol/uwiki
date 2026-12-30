@@ -57,7 +57,8 @@ Only configured prefixes match, so COVID-19 stays text; none match in code, link
 a code span keeps a ref as text.
 
 A ref is defined where it starts a heading, starts a list item or a table row in bold,
-as the bold that defines a term does, or is a page's front matter `id`:
+as the bold that defines a term does, or is a page's front matter `id`;
+one in the title of a page leads to the page, as front matter `id` does:
 
 ```markdown
 - [ ] **P:24. Space types.** No dice: every effect is fixed.

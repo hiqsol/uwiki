@@ -3159,6 +3159,23 @@ class RefsTest(unittest.TestCase):
             '<td><strong><a class="ref-def" id="ref-doc-245" href="#ref-doc-245">doc:245</a></strong></td>', self.html
         )
 
+    def test_ref_in_page_title_leads_to_the_page(self):
+        """The page header takes the place of the title heading, with the page's anchor."""
+        vault = self.copy(
+            {
+                "P-50.md": "# P:50 Task\n\n## P:51 Part\n\nText.\n",
+                "P-52.md": "---\nstatus: x\n---\n\n# P:52 Other\n\nText.\n",
+                "Tasks.md": "See P:50, P:51 and P:52.\n",
+            }
+        )
+        out = os.path.join(os.path.dirname(vault), "out", "refs.html")
+        res = run("build", vault, "-o", out)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        page = read(out)
+        for ref, anchor in (("P:50", "p-50"), ("P:51", "ref-p-51"), ("P:52", "p-52")):
+            self.assertRegex(page, f'<a class="ref" href="#{anchor}" title="[^"]*">{ref}</a>')
+            self.assertEqual(len(re.findall(f'id="{anchor}"', page)), 1, anchor)
+
     def test_external_refs_lead_to_their_url_where_the_vault_defines_them(self):
         self.assertIn('see <a class="ref" href="https://jira.example.com/browse/HQD-8">HQD-8</a>.', self.html)
         self.assertIn(

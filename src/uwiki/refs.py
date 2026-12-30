@@ -32,7 +32,7 @@ class Definition:
     ref: str  # as written: P:24
     node: object  # page or folder it is in
     line: int  # source line number
-    anchor: str  # anchor it links to: of the ref, of the page for a front matter id
+    anchor: str  # anchor it links to: of the ref, of the page for a front matter id or the title heading
     text: str  # what it defines, as plain text: P:24. Space type behaviors.
     done: bool = False  # a checked item: [x]
 
@@ -156,6 +156,8 @@ class Refs:
 
     def defined(self, node, file):
         """Definitions in the page file of node."""
+        from .convert import Converter
+
         try:
             _, front, text, start = read_parts(file)
         except (OSError, UnicodeDecodeError):
@@ -165,6 +167,8 @@ class Refs:
         for id in ids if isinstance(ids, list) else [ids]:
             if self.is_ref(id):
                 res.append(Definition(id.strip(), node, parse(front).line("id"), node.anchor, node.title))
+        title = Converter.title_heading(text, node)  # the page header shows it instead, so refs lead to the page
+        title_line = text.count("\n", 0, title.start(2)) if title else None
         for i, line in prose(text):
             m = self.definition.match(line)
             if m and self.takes(m, 2, 3):
@@ -173,7 +177,8 @@ class Refs:
                 bold = rest.split("**")[0] if line[: m.start(2)].rstrip().endswith("**") else ""
                 # what the bold says, `**P:24. Space types.**`, else the whole line
                 text = self.plain(bold if len(self.plain(bold)) > len(ref) + 2 else rest)
-                res.append(Definition(ref, node, start + i, self.anchor(ref), text, (m["x"] or " ") in "xX"))
+                anchor = node.anchor if i == title_line else self.anchor(ref)
+                res.append(Definition(ref, node, start + i, anchor, text, (m["x"] or " ") in "xX"))
         return res
 
     @staticmethod
