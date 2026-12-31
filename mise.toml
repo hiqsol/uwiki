@@ -3,13 +3,13 @@
 
 [tasks.test]
 description = "run tests"
-run = "uv run --no-project --with markdown-it-py --with linkify-it-py --with watchfiles python -m unittest discover tests"
+run = "uv run --no-project --with markdown-it-py --with 'linkify-it-py<3' --with watchfiles python -m unittest discover tests"
 
 [tasks.test-browser]
 description = "run smoke tests of the page in a browser"
 run = [
     "uv run --no-project --with playwright playwright install chromium-headless-shell",
-    "uv run --no-project --with markdown-it-py --with linkify-it-py --with watchfiles --with playwright python tests/browser.py",
+    "uv run --no-project --with markdown-it-py --with 'linkify-it-py<3' --with watchfiles --with playwright python tests/browser.py",
 ]
 
 [tasks.build]

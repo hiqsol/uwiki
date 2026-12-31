@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install markdown-it-py linkify-it-py watchfiles
+      - run: pip install markdown-it-py 'linkify-it-py<3' watchfiles
       - run: python -m unittest discover tests
 
   browser:
@@ -26,6 +26,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: pip install markdown-it-py linkify-it-py watchfiles playwright
+      - run: pip install markdown-it-py 'linkify-it-py<3' watchfiles playwright
       - run: playwright install --with-deps chromium-headless-shell
       - run: python tests/browser.py
